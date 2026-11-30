@@ -14,7 +14,8 @@ than conf_timeout it counts as 0.
 With avoid on (avoid.Driver), every /scan is checked for obstacles on the
 raceline ahead (the map comes from /map_server/map, like the filter's):
   mode TRACK  - pure pursuit's command goes out on /drive (on every pose)
-  mode AVOID  - gap follow's command goes out on /drive (on every scan)
+  mode AVOID  - gap follow's command goes out on /drive (on every scan), at most
+                pure pursuit's speed; backwards for a moment when stuck
   mode FOLLOW - pure pursuit steers, at most the speed that keeps the gap to
                 the other car (on every pose)
 In every mode the speed is 0 while the time-to-collision brake is on.
@@ -108,6 +109,7 @@ class Controller(Node):
         self.pose = None              # latest laser pose (x, y, yaw) and speed
         self.speed = 0.0
         self.goal = None
+        self.track_speed = None       # pure pursuit's latest speed command (AVOID's limit)
         self.steering = 0.0
         self.mode = avoid.TRACK
 
@@ -180,6 +182,7 @@ class Controller(Node):
             pose.position.x, pose.position.y, yaw,
             self.speed, self.fresh_confidence(now), dt)
         self.goal = goal
+        self.track_speed = speed
 
         if self.mode == avoid.FOLLOW and self.driver.follow_speed is not None:
             speed = min(speed, self.driver.follow_speed)
@@ -202,7 +205,7 @@ class Controller(Node):
         mode, command, points = self.driver.step(
             now.nanoseconds * 1e-9, self.pose, self.pursuit.index, self.speed,
             msg.ranges, msg.angle_min, msg.angle_increment, self.steering,
-            self.goal)
+            self.goal, self.track_speed)
         if mode != self.mode:
             self.get_logger().info('mode %s -> %s' % (MODES[self.mode], MODES[mode]))
         self.mode = mode

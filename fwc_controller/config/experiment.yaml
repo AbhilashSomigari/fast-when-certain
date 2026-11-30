@@ -48,21 +48,38 @@ controller:
     curve_radius: 2.0             # m: just after a bend tighter than this (within curve_before),
     curve_before: 1.5             # m  pass on the outside if it has outside_room
     outside_room: 0.25            # m beside the obstacle, to the walls grown by wall_margin
+                                  # (the inside would need a tighter turn than the car can make)
     new_obstacle: 1.0             # m further along than the last obstacle: choose the side again
     min_points: 8                 # scan points that count as an obstacle
     enter_scans: 2                # scans in a row before switching to AVOID
-    avoid_max_speed: 2.0          # m/s cap while avoiding
+    avoid_max_speed: 2.0          # m/s cap while avoiding (and never above pure pursuit's speed)
     # the other car (avoid.py): an off-map object moving faster than moving_speed
     cluster_dist: 0.3             # m between neighbouring points of one object
-    moving_speed: 0.4             # m/s
+    moving_speed: 0.4             # m/s ...
+    moving_dist: 0.5              # m ... and this far from where it was first seen
     predict_time: 0.75            # s: its points are also placed where it will be this soon
-    pass_room: 0.3                # m beside it (to the grown walls) needed to overtake, else FOLLOW
+    pass_room: 0.4                # m beside it (to the grown walls) needed to overtake, else FOLLOW
     room_scans: 10                # scans in a row with/without room before AVOID <-> FOLLOW
-    moving_margin: 0.12           # m kept from it while passing
-    exit_behind_moving: 1.0       # m behind us before going back to TRACK
+    moving_margin: 0.2            # m kept from it while passing
+    moving_sway: 0.15             # m: its predicted points also shifted this much to each side
+                                  # (a joystick driver doesn't hold a straight line)
+    exit_behind_moving: 1.5       # m behind us before going back to TRACK
     follow_gap: 1.0               # m kept behind it in FOLLOW ...
     follow_gain: 1.0              # ... speed = its speed + gain x (gap - follow_gap)
     ttc_brake: 0.35               # s: time-to-collision brake, every mode
+    # side choice: the same obstacle is passed on the same side every time (also next lap)
+    side_memory: 0.6              # m along the raceline that count as the same obstacle
+    close_call: 0.1               # m: rooms this close - keep the side the car is already on
+    min_room: 0.15                # m beside the obstacle (to the grown walls) to keep a side
+    obstacle_margin: 0.12         # m kept from a cone or box while passing it
+    window_ahead: 0.3             # m: only obstacle points this far ahead set the passing side
+    max_offset: 0.65              # m: gap follow keeps the car within this of the raceline
+    # stuck in AVOID (no arc to drive, standing still): back up, then try again
+    stuck_time: 1.0               # s standing still before backing up (999 = never back up)
+    reverse_speed: 0.4            # m/s
+    reverse_dist: 0.4             # m per try (two tries on one side, then the other side)
+    reverse_time: 2.0             # s at most per try
+    rear_clearance: 0.1           # m: stop backing up when something is this close to the rear
     # follow the gap while avoiding (fwc_controller/gap_follow.py, gap-follow lab values)
     gap_fov_deg: 70.0
     gap_max_range: 6.0

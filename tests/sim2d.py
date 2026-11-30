@@ -338,7 +338,7 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
         mode = avoid.TRACK
         if driver is not None:
             mode, cmd, _ = driver.step(t, pose, pursuit.index, v_o, full, FULL_ANGLES[0], INC,
-                                       steer, goal)
+                                       steer, goal, command)
             if cmd is not None:
                 if cmd[0] is None:                  # FOLLOW: pure pursuit, slower
                     command = min(command, cmd[1])
@@ -374,6 +374,7 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
     out['err'] = np.hypot(*(out['pose'][:, :2] - out['true'][:, :2]).T)
     out['yaw_err'] = np.abs(mcl.wrap(out['pose'][:, 2] - out['true'][:, 2]))
     out['switches'] = driver.switches if driver is not None else 0
+    out['recoveries'] = driver.recoveries if driver is not None else 0
     return out
 
 

@@ -37,6 +37,19 @@ along its velocity for predict_time and treated as obstacles too.
 In every mode, a time-to-collision brake: speed 0 while the car's body would reach a scan
 point along the arc it is steering in under ttc_brake s at the current speed (Driver.braking).
 
+The side for a static obstacle is remembered by where it is on the raceline (side_memory): the
+same cone is passed on the same side every time, also on the next lap, unless that side has
+less than min_room. When the two sides are within close_call of each other, the side the car is
+already on wins.
+
+Stuck in AVOID (gap follow finds no arc to drive and the car stands still for stuck_time): back
+up at reverse_speed for reverse_dist (at most reverse_time, stopping early if something is
+beside the rear of the car), the nose turning towards the passing side, then try again; after
+two tries at the same obstacle, pass it on the other side.
+
+While avoiding, the speed is at most pure pursuit's (the speed profile x speed_scale, slowed by
+low confidence), so avoiding is never faster than tracking.
+
 If the pose is wrong, walls look like obstacles and the car switches to AVOID; gap follow
 steers on the scan, so that is safe.
 """
@@ -67,15 +80,30 @@ DEFAULTS = {
     'avoid_max_speed': 2.0,       # m/s: speed cap while avoiding
     # the other car
     'cluster_dist': 0.3,          # m: off-map points closer than this (beam to beam) are one object
-    'moving_speed': 0.4,          # m/s: an object faster than this is the other car
+    'moving_speed': 0.4,          # m/s: an object faster than this is the other car ...
+    'moving_dist': 0.5,           # m: ... once it is this far from where it was first seen
     'predict_time': 0.75,         # s: its points are also placed where it will be this soon
-    'pass_room': 0.3,             # m beside it on the passing side (to the grown walls) to overtake
-    'moving_margin': 0.12,        # m kept from it while passing (each side of our car)
-    'exit_behind_moving': 1.0,    # m behind us it has to be before going back to TRACK
+    'pass_room': 0.4,             # m beside it on the passing side (to the grown walls) to overtake
+    'moving_margin': 0.2,         # m kept from it while passing (each side of our car)
+    'exit_behind_moving': 1.5,    # m behind us it has to be before going back to TRACK
     'room_scans': 10,             # scans in a row with / without room before AVOID <-> FOLLOW
     'follow_gap': 1.0,            # m kept behind it in FOLLOW ...
     'follow_gain': 1.0,           # ... speed = its speed + gain x (gap - follow_gap)
+    'moving_sway': 0.15,          # m: its predicted points are also shifted this much to each side
     'ttc_brake': 0.35,            # s: brake when something straight ahead is closer than this
+    # side choice
+    'side_memory': 0.6,           # m along the raceline: the same obstacle, keep its side
+    'close_call': 0.1,            # m: rooms closer than this - keep the side the car is on
+    'min_room': 0.15,             # m beside the obstacle (to the grown walls) for a kept side
+    'obstacle_margin': 0.12,      # m kept from a static obstacle while passing it (each side)
+    'window_ahead': 0.3,          # m: obstacle points this far in front of the laser set the side
+    'max_offset': 0.65,           # m: arcs ending further than this from the raceline are dropped
+    # stuck recovery
+    'stuck_time': 1.0,            # s standing still in AVOID with no arc to drive
+    'reverse_speed': 0.4,         # m/s backwards
+    'reverse_dist': 0.4,          # m backed up per try
+    'reverse_time': 2.0,          # s at most per try
+    'rear_clearance': 0.1,        # m: stop backing up when something is this close beside the rear
 }
 
 
@@ -214,6 +242,11 @@ class Driver:
         self.braking = False
         self.follow_speed = None
         self.room_streak = 0              # scans in a row with (> 0) or without (< 0) room
+        self.decisions = []               # [waypoint, side, tries] per static obstacle passed
+        self.stuck_since = None
+        self.reversing = None             # {'start', 't', 'dist'} while backing up
+        self.recoveries = 0
+        self.static_near = np.zeros((0, 2))
 
     def obstacles(self, ranges, angle_min, inc, pose):
         points = scan_points(ranges, angle_min, inc, pose)
@@ -233,7 +266,9 @@ class Driver:
         """(static points, moving points, velocity of the moving ones) from this scan's off-map
         points, which are in beam order: an object = a run of points closer than cluster_dist
         to the previous one; each is matched to the nearest object of the last scan (within
-        0.5 m) and its velocity smoothed over scans."""
+        0.5 m) and its velocity smoothed over scans. Moving = faster than moving_speed for
+        8 scans in a row AND more than moving_dist from where it was first seen: the centroid of
+        a cone the car drives past wanders (its visible face changes) but doesn't travel."""
         p = self.p
         dt = 0.0 if self.last_t is None else t - self.last_t
         self.last_t = t
@@ -245,14 +280,16 @@ class Driver:
         tracks, static, moving, velocity = [], [], [], np.zeros(2)
         for g in groups:
             c = g.mean(axis=0)
-            v, age = np.zeros(2), 0
+            v, age, origin, fast = np.zeros(2), 0, c, 0
             if self.tracks and dt > 0.0:
                 prev = min(self.tracks, key=lambda tr: np.hypot(*(tr[0] - c)))
                 if np.hypot(*(prev[0] - c)) < 0.5:
                     v = 0.8 * prev[1] + 0.2 * (c - prev[0]) / dt
-                    age = prev[2] + 1
-            tracks.append((c, v, age))
-            if age >= 5 and np.hypot(*v) > p['moving_speed'] and len(g) >= 5:
+                    age, origin = prev[2] + 1, prev[3]
+                    fast = prev[4] + 1 if np.hypot(*v) > p['moving_speed'] else 0
+            tracks.append((c, v, age, origin, fast))
+            if (age >= 8 and fast >= 8 and np.hypot(*(c - origin)) > p['moving_dist']
+                    and len(g) >= 5):
                 moving.append(g)
                 velocity = v
             else:
@@ -277,9 +314,10 @@ class Driver:
             return float(np.min(self.left_width[waypoints] - lateral))
         return float(np.min(self.right_width[waypoints] + lateral))
 
-    def choose_side(self, points, waypoints, index):
+    def choose_side(self, points, waypoints, index, prefer=0):
         """(+1 to pass on the raceline's left or -1 on its right, the obstacle's first waypoint
-        after `index`): the side of the obstacle points with more room to the walls."""
+        after `index`): the side of the obstacle points with more room to the walls; `prefer`
+        (+1 / -1, 0 = none) wins when the two are within close_call."""
         lateral = np.einsum('ij,ij->i', points - self.path[waypoints], self.normals[waypoints])
         left = np.min(self.left_width[waypoints] - lateral)
         right = np.min(self.right_width[waypoints] + lateral)
@@ -293,12 +331,94 @@ class Driver:
             outside = -1 if bend > 0 else 1          # left bend: the outside is the right
             if (right if outside < 0 else left) >= self.p['outside_room']:
                 return outside, first
+        if prefer and abs(left - right) < self.p['close_call']:
+            return prefer, first
         return (1 if left >= right else -1), first
 
-    def step(self, t, pose, index, speed, ranges, angle_min, inc, steering=0.0, goal=None):
+    def decision_for(self, wp):
+        """The remembered [waypoint, side, tries] of a static obstacle near waypoint wp."""
+        n, near = len(self.path), self.p['side_memory'] / self.spacing
+        for d in self.decisions:
+            if min((d[0] - wp) % n, (wp - d[0]) % n) <= near:
+                return d
+        return None
+
+    def decide_side(self, points, waypoints, index, pose):
+        """choose_side for a static obstacle, kept per obstacle (see the module docstring)."""
+        offset = float(np.dot(np.asarray(pose[:2]) - self.path[index], self.normals[index]))
+        prefer = (1 if offset > 0 else -1) if abs(offset) > 0.05 else 0
+        side, first = self.choose_side(points, waypoints, index, prefer)
+        d = self.decision_for(first)
+        if d is None:
+            self.decisions.append([first, side, 0])
+            return side, first
+        if self.room_on_side(points, waypoints, d[1]) >= self.p['min_room']:
+            return d[1], first
+        d[1], d[2] = side, 0
+        return side, first
+
+    def laser_points(self, ranges, angle_min, inc):
+        r = np.asarray(ranges, dtype=float)
+        a = angle_min + np.arange(r.size) * inc
+        ok = np.isfinite(r) & (r > 0.02)
+        return r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])
+
+    def rear_blocked(self, ranges, angle_min, inc):
+        """Something in the way of backing up straight: behind the car's rear (laser frame),
+        within the distance still to go + rear_clearance, and within rear_clearance of the
+        car's width. (The lidar sees +-135 degrees, so not straight behind; that is where the
+        car just came from.)"""
+        g = self.gap.p
+        x, y = self.laser_points(ranges, angle_min, inc)
+        rear = g['rear_offset'] + 0.08
+        back = rear + self.p['reverse_dist'] + self.p['rear_clearance']
+        return bool(np.any((x < -rear) & (x > -back)
+                           & (np.abs(y) < g['car_width'] / 2.0 + self.p['rear_clearance'])))
+
+    def reverse_steering(self, ranges, angle_min, inc):
+        """Straight back if something is right beside the car (turning would swing the body
+        into it), else turning the nose towards the passing side."""
+        g = self.gap.p
+        x, y = self.laser_points(ranges, angle_min, inc)
+        beside = ((x <= 0.1) & (x >= -(g['rear_offset'] + 0.08))
+                  & (np.abs(y) < g['car_width'] / 2.0 + 0.1))
+        return 0.0 if beside.any() else -self.side * 0.5 * g['max_steering']
+
+    def recover(self, t, speed, command, ranges, angle_min, inc):
+        """Back up when stuck in AVOID (see the module docstring); else `command`."""
+        p = self.p
+        steer = self.reverse_steering(ranges, angle_min, inc)
+        if self.reversing is not None:
+            r = self.reversing
+            r['dist'] += abs(speed) * (t - r['t'])
+            r['t'] = t
+            if (r['dist'] < p['reverse_dist'] and t - r['start'] < p['reverse_time']
+                    and not self.rear_blocked(ranges, angle_min, inc)):
+                return steer, -p['reverse_speed']
+            self.reversing, self.stuck_since = None, None
+            self.gap.reset(0.0)
+            d = self.decision_for(self.side_wp)
+            if d is not None:
+                d[2] += 1
+                if d[2] >= 2:                 # two tries on this side: the other side
+                    d[1], d[2] = -d[1], 0
+                    self.side = d[1]
+            return command
+        if command[1] <= 0.05 and abs(speed) < 0.05:
+            self.stuck_since = t if self.stuck_since is None else self.stuck_since
+            if t - self.stuck_since >= p['stuck_time']:
+                self.reversing = {'start': t, 't': t, 'dist': 0.0}
+                self.recoveries += 1
+                return steer, -p['reverse_speed']
+        else:
+            self.stuck_since = None
+        return command
+
+    def step(self, t, pose, index, speed, ranges, angle_min, inc, steering=0.0, goal=None,
+             cap=None):
         """One scan. pose = laser pose (x, y, yaw), index = pure pursuit's current waypoint,
         speed = current speed, steering = the last steering command, goal = pure pursuit's
-        goal point (map frame).
+        goal point (map frame), cap = pure pursuit's speed command (the AVOID speed limit).
 
         Returns (mode, command, obstacle points): command = None in TRACK, (steering, speed)
         in AVOID, (None, speed) in FOLLOW (pure pursuit steers, at most this speed). Sets
@@ -312,8 +432,16 @@ class Driver:
         steps = np.arange(1, 4) * p['predict_time'] / 3.0
         self.predicted = (np.vstack([moving + k * velocity for k in steps])
                           if len(moving) else np.zeros((0, 2)))
+        v_norm = float(np.hypot(*velocity))
+        if len(self.predicted) and v_norm > 1e-3 and p['moving_sway'] > 0.0:
+            side = np.array([-velocity[1], velocity[0]]) / v_norm * p['moving_sway']
+            self.predicted = np.vstack([self.predicted, self.predicted + side,
+                                        self.predicted - side])
         dynamic = np.vstack([moving, self.predicted])
         known = self.remember(t, static)
+        # remembered static obstacle points near the car: kept obstacle_margin away in AVOID
+        self.static_near = (known[np.hypot(*(known - np.asarray(pose[:2])).T) < 2.0]
+                            if len(known) else np.zeros((0, 2)))
         self.braking = self.ttc(ranges, angle_min, inc, speed, steering) < p['ttc_brake']
         ahead = p['trigger_dist'] + p['trigger_time'] * abs(speed)
         half = p['corridor_half_width']
@@ -344,7 +472,11 @@ class Driver:
                 else:
                     self.mode = AVOID
                     pts = np.vstack([static, moving])
-                    self.side, self.side_wp = self.choose_side(pts[inside], wp[inside], index)
+                    if car_ahead:
+                        self.side, self.side_wp = self.choose_side(pts[inside], wp[inside], index)
+                    else:
+                        self.side, self.side_wp = self.decide_side(pts[inside], wp[inside], index,
+                                                                   pose)
                     self.gap.reset(steering)
         elif self.mode == FOLLOW:
             if car_ahead and room_now:
@@ -368,8 +500,10 @@ class Driver:
                 self.clear_since = None
             elif self.clear_since is None:
                 self.clear_since = t
-            if self.clear_since is not None and t - self.clear_since >= p['exit_time']:
+            if (self.clear_since is not None and t - self.clear_since >= p['exit_time']
+                    and self.reversing is None):
                 self.mode, self.streak, self.switches = TRACK, 0, self.switches + 1
+                self.stuck_since = None
             elif car_ahead and no_room_now and gap > 0.5:
                 # not alongside it yet and no room any more (e.g. a narrow part): wait behind
                 self.mode, self.switches = FOLLOW, self.switches + 1
@@ -393,12 +527,32 @@ class Driver:
             first = ahead_wp[ahead_in][np.argmin((ahead_wp[ahead_in] - index) % n)]
             if (first - self.side_wp) % n > p['new_obstacle'] / self.spacing and \
                     (first - self.side_wp) % n < n / 2:
-                self.side, self.side_wp = self.choose_side(obs[ahead_in], ahead_wp[ahead_in],
-                                                           index)
+                if len(self.moving):
+                    self.side, self.side_wp = self.choose_side(obs[ahead_in],
+                                                               ahead_wp[ahead_in], index)
+                else:
+                    self.side, self.side_wp = self.decide_side(obs[ahead_in],
+                                                               ahead_wp[ahead_in], index, pose)
         everything = np.vstack([known, dynamic])
         inside, _ = corridor_mask(everything, self.path, index, -p['exit_behind'], ahead, half)
-        return AVOID, self.avoid_command(pose, speed, ranges, angle_min, inc,
-                                         everything[inside], goal, dynamic), obs
+        command = self.avoid_command(pose, speed, ranges, angle_min, inc, everything[inside],
+                                     goal, dynamic)
+        if cap is not None:
+            command = (command[0], min(command[1], max(float(cap), 0.0)))
+        return AVOID, self.recover(t, speed, command, ranges, angle_min, inc), obs
+
+    def near_line(self, pose):
+        """Which of gap follow's arcs end within max_offset of the raceline (an obstacle on
+        the line needs ~0.4-0.5 m; further out the car only finds walls)."""
+        ends = self.gap.arcs[1][:, len(self.gap.s) - 1, :]          # laser frame
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        pts = np.column_stack([pose[0] + c * ends[:, 0] - s * ends[:, 1],
+                               pose[1] + s * ends[:, 0] + c * ends[:, 1]])
+        n = len(self.path)
+        index = int(np.argmin(np.hypot(*(self.path - np.asarray(pose[:2])).T)))
+        window = self.path[(index + np.arange(-10, 60)) % n]
+        d = np.sqrt(((pts[:, None, :] - window[None, :, :]) ** 2).sum(axis=2)).min(axis=1)
+        return d <= self.p['max_offset']
 
     def avoid_command(self, pose, speed, ranges, angle_min, inc, blocking, goal,
                       dynamic=np.zeros((0, 2))):
@@ -419,7 +573,12 @@ class Driver:
         allowed = pinch = None
         if len(blocking):
             angles = laser_angle(blocking[:, 0], blocking[:, 1])
-            ahead = np.abs(angles) < math.pi / 2
+            # only what is still in front of the car sets the passing side's window: alongside
+            # it, a window from points at ~90 degrees would force a hard turn away (the
+            # obstacle margin keeps the car clear there)
+            c, s = math.cos(pose[2]), math.sin(pose[2])
+            forward = c * (blocking[:, 0] - pose[0]) + s * (blocking[:, 1] - pose[1])
+            ahead = forward > self.p['window_ahead']
             if ahead.any():
                 front, pts = angles[ahead], blocking[ahead]
                 # the obstacle's edge on the passing side (the raceline's left is the car's
@@ -434,8 +593,14 @@ class Driver:
             d = dynamic - np.asarray(pose[:2])
             extra = np.column_stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]])
             margin = self.p['moving_margin']
+        obstacles = None
+        if len(self.static_near):
+            c, s = math.cos(pose[2]), math.sin(pose[2])
+            d = self.static_near - np.asarray(pose[:2])
+            obstacles = np.column_stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]])
         steer, command = self.gap.step(ranges, angle_min, inc, speed, target, allowed, pinch,
-                                       extra, margin)
+                                       extra, margin, obstacles, self.p['obstacle_margin'],
+                                       self.near_line(pose))
         return steer, min(command, self.p['avoid_max_speed'])
 
 

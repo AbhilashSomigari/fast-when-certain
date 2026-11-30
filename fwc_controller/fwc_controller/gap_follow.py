@@ -147,16 +147,28 @@ class GapFollow:
         return float(self.s[hit[0]] - 0.1) if len(hit) else math.inf
 
     def choose_arc(self, ranges, angle_min, inc, target, allowed=None, pinch=None, extra=None,
-                   margin=None):
+                   margin=None, obstacles=None, obstacle_margin=0.0, keep=None):
         """(steering, clear length): the arc closest to `target` steering with room (see the
         module docstring). allowed = (low, high) bearings from the laser, pinch = distance:
         only arcs whose laser position at that distance from the laser (the arc going on
         straight past its end) lies at a bearing in the window, with half the car's width +
-        path_margin + 5 cm to spare."""
+        path_margin + 5 cm to spare. obstacles (laser frame) must also stay half the car's
+        width + obstacle_margin away. keep (bool per steering angle): only these arcs, unless
+        none of them is on the passing side. If no arc has the room, the one with the most."""
         p = self.p
         room, per_step = self.arc_clearance(ranges, angle_min, inc, extra)
         margin = p['path_margin'] if margin is None else margin
         fit = p['car_width'] / 2.0 + margin
+        # obstacles' extra margin: count it as less room near them
+        if obstacles is not None and len(obstacles) and obstacle_margin > margin:
+            near = np.hypot(obstacles[:, 0], obstacles[:, 1]) < p['arc_length'] + 1.0
+            if near.any():
+                d = np.full(per_step.shape[:1], np.inf)
+                body = self.arcs[0]
+                for chunk in np.array_split(obstacles[near], max(1, near.sum() // 200)):
+                    diff = body[..., None, :] - chunk[None, None, None, :, :]
+                    d = np.minimum(d, np.sqrt((diff ** 2).sum(axis=-1)).min(axis=(1, 2, 3)))
+                room = np.minimum(room, d - (obstacle_margin - margin))
         # how far each arc can be driven: until the body comes within 2 cm of a point
         blocked = per_step < p['car_width'] / 2.0 + 0.02
         clear = np.where(blocked.any(axis=1), self.s[blocked.argmax(axis=1)] - 0.1,
@@ -172,12 +184,16 @@ class GapFollow:
             side = (bearing >= allowed[0] + spare) & (bearing <= allowed[1] - spare)
             if not side.any():
                 side[:] = True
+        if keep is not None and (side & keep).any():
+            side = side & keep
         for need in (max((p['car_width'] + p['width_margin']) / 2.0, fit), fit):
             ok = side & (room >= need)
             if ok.any():
                 i = np.flatnonzero(ok)[np.argmin(np.abs(self.steers[ok] - target))]
                 return float(self.steers[i]), float(clear[i])
-        i = int(np.argmax(np.where(side, clear, -1.0)))
+        # nothing fits: keep as far from everything as possible (the longest clear arc would
+        # brush past an obstacle and box the car in)
+        i = int(np.argmax(np.where(side, room, -np.inf)))
         return float(self.steers[i]), float(clear[i])
 
     # --- unguided: the lab's gap follow -------------------------------------------------
@@ -297,17 +313,17 @@ class GapFollow:
     # --- both -------------------------------------------------------------------------
 
     def step(self, ranges, angle_min, inc, speed, target=None, allowed=None, pinch=None,
-             extra=None, margin=None):
+             extra=None, margin=None, obstacles=None, obstacle_margin=0.0, keep=None):
         """Return (steering angle, speed command) for one scan. speed = current speed,
         target = preferred steering angle (rad), e.g. pure pursuit's towards its goal point;
         allowed = (low, high) bearings and pinch = distance (m): only arcs that are at a
         bearing in that window at that distance, e.g. one side of an obstacle; extra = more
         obstacle points (laser frame), margin = room kept beside the car instead of
-        path_margin."""
+        path_margin; obstacles (laser frame) are kept obstacle_margin away."""
         p = self.p
         if target is not None:
             aim, free = self.choose_arc(ranges, angle_min, inc, target, allowed, pinch, extra,
-                                        margin)
+                                        margin, obstacles, obstacle_margin, keep)
         else:
             aim, free = self.lab_steering(ranges, angle_min, inc, speed)
         smoothed = p['steering_alpha'] * aim + (1.0 - p['steering_alpha']) * self.steering

@@ -8,7 +8,7 @@ Status definitions:
 - **Completed**: tested, documented, and accepted.
 - **Blocked**: cannot proceed (give the reason).
 
-Deadline: 2026-11-30 (course). Code is on branch `avoid` (`0a0753c`), not merged to `main`.
+Deadline: 2026-11-30 (course). Code is on `main` (`avoid` fast-forwarded into it on 2026-11-30, `a80ac54`).
 
 | Feature | Status | Evidence / notes | Updated |
 |---|---|---|---|
@@ -21,5 +21,5 @@ Deadline: 2026-11-30 (course). Code is on branch `avoid` (`0a0753c`), not merged
 | Demo 3: overtake a slower car, return to tracking | Tested (sim), with known limits | Speed 0.3: steady 0.5 m/s car clean, 5 overtakes, back on the line. A 0.8 m/s car is not caught at this speed. Overtake test passes (xfail removed). Car: TODO(verify), with the classmate at ≲ 0.5 m/s. | 2026-11-30 |
 | VM gym check with 2 agents (gate C) | Planned | Not recorded as done | 2026-11-30 |
 | Gym obstacle map (`sim/maps/levine_obs`) | Blocked | Needs a launch option for a second (clean) map server in sim, see `sim/README.md` | 2026-11-30 |
-| Merge `avoid` → `main` | Planned | After the car demos | 2026-11-30 |
+| Merge `avoid` → `main` | Completed | Fast-forward to `a80ac54` | 2026-11-30 |
 | Report + video | In progress | Method, design and sim results drafted. Car result tables empty as of 2026-11-19. TODO(verify) | 2026-11-30 |

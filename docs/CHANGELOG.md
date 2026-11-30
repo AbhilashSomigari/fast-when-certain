@@ -1,21 +1,21 @@
 # Changelog
 
-Built from the git history. Branch `avoid` is not merged to `main` yet.
+Built from the git history. `avoid` was merged into `main` on 2026-11-30.
 
-## [Unreleased] (branch `avoid`)
-### Added (2026-11-30, not committed)
+## [Unreleased]
+### Added (2026-11-30)
 - Backing up when boxed in in front of an obstacle (D-012).
 - Each static obstacle keeps its passing side (D-013).
 - `tests/demo_sim.py`: the three demos for 10 laps each in the 2D sim, with a summary table.
 - `scripts/waypoint_logger.py` (from the pure pursuit lab) and `sim/maps/levine_obs` (from the gap follow lab).
 - Docs: ARCHITECTURE, TECH_STACK, DECISIONS, ROADMAP, DEMOS, this changelog.
-### Changed (2026-11-30, not committed)
+### Changed (2026-11-30)
 - The speed while avoiding is capped at pure pursuit's speed.
 - Obstacles are kept 0.12 m away while passing.
 - Only obstacle points ahead set the passing side.
 - Gap follow keeps the car within 0.65 m of the raceline.
 - Overtaking: margins widened for a swaying driver, and the return to the line waits until the other car is 1.5 m behind.
-### Fixed (2026-11-30, not committed)
+### Fixed (2026-11-30)
 - Static cones were sometimes taken for the moving car (FOLLOW behind a cone).
 - When no arc fits, gap follow now keeps the most room instead of taking the longest clear arc and brushing the obstacle.
 

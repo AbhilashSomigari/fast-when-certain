@@ -1,5 +1,11 @@
 # Sim assets (f1tenth_gym, VM only)
 
+`maps/track.{png,pgm,yaml}`: the class track (same map as `fwc_pf/maps/track`; the PNG has the
+same pixels as the PGM, for gyms that load `.png`). To run the gym on it, copy `track.png` and
+`track.yaml` into `f1tenth_gym_ros/maps/`, set `map_path` to that `track` and `map_img_ext: '.png'`
+in `sim.yaml`, spawn at the start mark (`sx: 3.09`, `sy: -0.51`, `stheta: -0.02`), and launch with
+`sim:=true waypoints:=track.csv`.
+
 `maps/levine_obs.{png,yaml}`: the levine map with boxes and an ellipse drawn in. It has the same
 size, resolution and origin as `fwc_pf/maps/levine`. It comes from the course's gap-follow lab.
 

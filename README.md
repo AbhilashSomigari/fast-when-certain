@@ -2,6 +2,10 @@
 
 Uncertainty-aware speed control for an F1TENTH car. The particle filter reports how sure it is of the car's pose, and the car slows down only when it isn't sure. Course project, Fall 2026. Work in progress.
 
+The car also gets around obstacles that aren't in the map. When cones or a slower car block the raceline, it switches from pure pursuit to follow-the-gap, then returns to the line. Course demos (10 laps each): (1) path tracking, (2) 3–4 cones on the track, (3) overtaking a slower car.
+
+More: [demos](docs/DEMOS.md) · [architecture](docs/ARCHITECTURE.md) · [decisions](docs/DECISIONS.md) · [roadmap](docs/ROADMAP.md) · [changelog](docs/CHANGELOG.md) · [tech stack](docs/TECH_STACK.md) · [run log](docs/run_log.md)
+
 ## Repository layout
 
 ```
@@ -9,15 +13,20 @@ fwc_pf/          particle filter (ROS 2 package): the f1tenth/particle_filter ma
                  ROS-free core (mcl.py) with a thin node, plus /pf/stats, /pf/confidence
                  and speed-scaled motion noise
   maps/          track map goes here (track.pgm + track.yaml); levine is the sim map
-fwc_controller/  pure pursuit with confidence-aware speed (from my Lab 4 node) and
-                 the experiment launch file
+fwc_controller/  pure pursuit with confidence-aware speed (from my Lab 4 node),
+                 obstacle avoidance and overtaking (avoid.py: TRACK / AVOID / FOLLOW
+                 modes; gap_follow.py: the gap-follow lab, guided towards the raceline)
+                 and the experiment launch file
   config/        experiment.yaml: all tuned values
   waypoints/     raceline: track.csv (car), levine.csv (sim)
 scripts/         car_setup.sh (install + build), record.sh (record a run), monitor.py
                  (filter health once a second), bag_to_csv.py (bag -> CSV files),
-                 replay.sh (rerun the filter on a bag)
+                 replay.sh (rerun the filter on a bag), waypoint_logger.py (record a
+                 one-lap raceline straight to x,y CSV)
+sim/             gym assets: levine_obs map (obstacles drawn in), see sim/README.md
 analysis/        plot_run.py (one run on the map), summarize.py (laps, failures, results)
-docs/            run_log.md
+docs/            DEMOS (course demos: code, commands, evidence), ARCHITECTURE, DECISIONS,
+                 ROADMAP, CHANGELOG, TECH_STACK, run_log
 tests/           pytest on a laptop, no ROS: a 2D simulator (sim2d.py) drives the real
                  filter and controller code in closed loop; fake_ros.py runs the two
                  nodes and the launch file's parameter setup against it
@@ -27,7 +36,7 @@ tests/           pytest on a laptop, no ROS: a 2D simulator (sim2d.py) drives th
 
 ```bash
 python3 -m venv ~/fwc-venv && ~/fwc-venv/bin/pip install numpy scipy matplotlib pyyaml pytest
-~/fwc-venv/bin/python -m pytest tests          # about 4 minutes; -s prints a line per run
+~/fwc-venv/bin/python -m pytest tests          # 4-9 minutes; -s prints a line per run
 ```
 
 ## Setup on the car (ROS 2 Foxy)
@@ -56,7 +65,8 @@ ros2 run nav2_map_server map_saver_cli -f ~/f1tenth_ws/src/fast-when-certain/fwc
 Stop SLAM, rebuild `fwc_pf` so the map gets installed, then commit and push `fwc_pf/maps/track.*`.
 Then drive 2 slow, smooth laps from the start mark while recording (step 4), and copy that
 bag's `pose.csv` to `fwc_controller/waypoints/track.csv`. The controller cuts it to one lap
-and smooths it.
+and smooths it. Without a bag: `python3 scripts/waypoint_logger.py ~/track.csv` while you drive one
+lap (filter running, pose set), then copy that file instead.
 
 **3. Localize**
 
@@ -91,6 +101,8 @@ ros2 launch fwc_controller experiment_launch.py config:=baseline speed_scale:=0.
 
 `config` is `baseline`, `noise` (speed-scaled motion noise in the filter), `speed`
 (confidence-aware speed and lookahead) or `both`. Set the pose in RViz, then hold RB.
+Obstacle avoidance is on by default (`experiment.yaml`). Turn it off with `avoid:=false`.
+The current mode is on `/controller/mode` (0 TRACK, 1 AVOID, 2 FOLLOW) and in the launch log.
 In the sim, add `sim:=true` (levine map and raceline, `/ego_racecar/odom`).
 `particles:=1000` overrides the particle count for every config.
 

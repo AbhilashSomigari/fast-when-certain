@@ -101,3 +101,24 @@
   - The other car's predicted points are widened by `moving_sway` (0.15 m), and the car returns to the line only once the other car is 1.5 m behind.
 - **Reasoning:** Each rule fixes a failure seen in a sim trace (see DEMOS.md).
 - **Status:** Accepted
+
+## D-014: Stuck = the pose doesn't move, in any mode (2026-12-01)
+- **Problem (car session 1):** After hitting a wall the car often never backed up. D-012 counted the car as stuck only in AVOID, only when gap follow had no arc (command 0), and only when the odometry speed was ~0. On the car, a jammed car still had a forward command (the body model misses the corners), or the TTC brake held it (the stuck check never saw that), or it hit the wall in TRACK, where there was no recovery. The 2D sim let the car drive through walls, so this never showed.
+- **Decision:** Stuck = the PF pose moved less than `stuck_move` (5 cm) in `stuck_time` (1 s), the car has driven ≥ 0.3 m since the start, and something is within `stuck_near` (0.1 m) of the body (or, in AVOID, gap follow has no arc). This applies in TRACK and AVOID, not FOLLOW. Then: AVOID, 0 speed for `reverse_pause` (0.2 s, ESC brake → reverse), back up `reverse_dist` by the pose, then gap follow for at least `recover_hold` (1 s). The sim's `solid` option now stops the car at walls and cones.
+- **Consequences:** Releasing RB in the open doesn't make the car back up. Releasing it while touching something does.
+- **Status:** Accepted
+
+## D-015: One obstacle at a time for the passing side (2026-12-01)
+- **Problem (car session 1, sim):** With two cones on opposite sides of the line less than 1 m apart, the side was chosen for both together, and the side window came from the outermost edge of both. The car was pushed outside the second cone, into the wall.
+- **Decision:** Obstacle points are clustered (`cluster_dist`). The side and the side window come from the nearest cluster still ≥ `window_ahead` in front of the laser. When that cluster starts more than `new_obstacle` (0.4 m, was 1.0) beyond the one the side was chosen for, its side is chosen afresh. Arc clearance still uses every point. While the other car is in view this re-choice is off (its points move ahead every scan and would look like a new obstacle each time, which flipped the side mid-overtake in the sim).
+- **Status:** Accepted
+
+## D-016: Fewer false AVOIDs and an AVOID watchdog (2026-12-01)
+- **Problem (car session 1):** Sometimes AVOID with no cone, and sometimes the car stayed in AVOID for good. Likely cause, with no bags to confirm: the real walls are not exactly where the map has them, so wall pieces count as obstacles. The visible part of a wall piece moves along with the car, which can also look like the other car.
+- **Decision:**
+  - Runs of off-map points longer than `max_obstacle` (0.7 m) are walls, not obstacles.
+  - `demo:=1|2` turns the other-car search off (`track_moving`).
+  - After `max_avoid_time` (4 s) in AVOID, a clear narrow corridor (±0.2 m, 1.5 m ahead, nothing behind the car up to `exit_behind`) is enough to go back to TRACK.
+  - The log gives the reason for each switch.
+- **Trade-offs:** Where a misplaced wall bends, only short pieces of it are off the map; those still count. A persistent object just off the line gives TRACK ↔ AVOID every ~4 s.
+- **Status:** Accepted

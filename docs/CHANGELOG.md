@@ -3,6 +3,14 @@
 Built from the git history. `avoid` was merged into `main` on 2026-11-30.
 
 ## [Unreleased]
+### Fixed (2026-12-01, after car session 1)
+- Backing up never started when the car was jammed against a wall with a forward command, held by the TTC brake, or stuck in TRACK (D-014).
+- A chicane (two cones on opposite sides of the line) was passed as one obstacle, which squeezed the car into a wall (D-015).
+- Walls not quite where the map has them triggered AVOID, and AVOID could last for ever (D-016).
+### Added (2026-12-01)
+- Launch arg `demo:=1|2|3` (1 and 2 turn the other-car search off, `track_moving`).
+- The T2 log gives the reason for every mode change (obstacle size and place, side, stuck, watchdog).
+- `tests/sim2d.py`: solid walls and cones (`solid`, the car stops at them), `chicane()`, `wall_strips()`, `offset_point()`; `tests/demo_sim.py`: layouts `strips`, `straights`, `chicane`, `--set key=value`, AVOID time per run.
 ### Added (2026-11-30)
 - Backing up when boxed in in front of an obstacle (D-012).
 - Each static obstacle keeps its passing side (D-013).

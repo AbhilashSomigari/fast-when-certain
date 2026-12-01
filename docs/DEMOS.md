@@ -29,6 +29,19 @@ Reproduce: `~/fwc-venv/bin/python tests/demo_sim.py --speed 0.3 --laps 10 --layo
 | 3 steady 0.5 m/s car | clean, 5 overtakes | clean, 5 overtakes, back within 0.01 m of the line |
 | 3 0.8 m/s car (steady / swaying) | contacts | contacts, 0 overtakes: at speed 0.3 ours is not faster than 0.8 m/s |
 
+**After car session 1, 2026-12-01 (D-014…D-016), solid walls and cones** (the car stops at them instead of driving through; `demo_sim.py` default now), speed_scale 0.3, 3 laps per layout, same layouts for both columns:
+
+| Layout | Before (Nov 30 code) | After |
+|---|---|---|
+| clean laps (3 seeds) | 3/3 clean | 3/3 clean, 0 switches |
+| one cone mid-straight after each bend (4 layouts, like S1) | 4/4 clean | 4/4 clean |
+| chicane: 2 cones ±0.3 m off the line, 0.8 / 1.0 / 1.2 / 1.6 m apart, both straights (8) | 3/8 clean (stuck at walls, 0 laps in 3) | **8/8 clean** |
+| wall strips 0.15 / 0.25 / 0.3 m out of the mapped wall (3) | false switches 0 / 0 / 14 | 0 / 0 / 8 (no contacts) |
+| random 4 cones on the line (10) | 4/10 clean, 24/30 laps | 5/10 clean, 24/30 laps |
+
+Reproduce: `~/fwc-venv/bin/python tests/demo_sim.py --laps 3 --layouts 10 --kinds clean,straights,chicane,strips,random`.
+Random-cone failures, before and after alike, are cones right on the line at the left hairpin exit (lap 17–19.8 m) or just after the right bend (lap ~8 m). The car now backs up there and tries again (D-014), but often can't get round. The wall strips that still trigger are at the hairpin, where only short pieces of a misplaced wall are off the map.
+
 Where demo 2 still fails:
 
 - 10 of the 12 failing layouts have a cone at lap distance 16.2–19.2 m. That's the left hairpin exit and the 1.4 m wide straight after it, where the raceline runs 0.55 m from the wall. A cone on the line just after a bend tighter than ~1 m radius leaves no comfortable pass: the inside needs a turn tighter than the car's ~0.74 m minimum radius, and the outside leaves ~5–10 cm each side.

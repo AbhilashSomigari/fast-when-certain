@@ -152,27 +152,151 @@ def test_avoid_speed_is_at_most_pure_pursuits(track, path):
     assert mode == avoid.AVOID and 0.0 < command[1] <= 0.45
 
 
-def test_backs_up_when_stuck_then_tries_again(track, path):
-    """Standing still in AVOID with nothing to drive: after stuck_time, backwards (nose
-    turning towards the passing side) for reverse_dist, then forwards again."""
-    driver = make_driver(track, path)
-    driver.mode, driver.side = avoid.AVOID, 1
-    scan = corridor_scan(0.8, 0.8)
+def back_up(driver, scan, command, pose=(0.0, 0.0, 0.0), scans=200):
+    """Call recover on a car that doesn't move until it is told to back up (then it does, at
+    the commanded speed). Returns the commands."""
     t, out = 0.0, []
-    for _ in range(200):
-        out.append(driver.recover(t, 0.0 if not driver.reversing else -0.4, (0.1, 0.0),
-                                  scan, ANGLES[0], INC))
+    x, y, yaw = pose
+    for _ in range(scans):
+        driver.track(t, (x, y, yaw))
+        driver.touching = driver.near_body(scan, ANGLES[0], INC)
+        out.append(driver.recover(t, (x, y, yaw), command, scan, ANGLES[0], INC))
+        if out[-1][1] < 0:
+            x, y = x + out[-1][1] * 0.025 * math.cos(yaw), y + out[-1][1] * 0.025 * math.sin(yaw)
         t += 0.025
-        if out[-1][1] == 0.0 and driver.recoveries and driver.reversing is None:
+        if out[-1] == command and driver.recoveries and driver.reversing is None:
             break
+    return out
+
+
+def test_backs_up_when_stuck_then_tries_again(track, path):
+    """Standing still in AVOID with nothing to drive: after stuck_time, a short stop, then
+    backwards (nose turning towards the passing side) for reverse_dist, then forwards again."""
+    driver = make_driver(track, path)
+    driver.mode, driver.side, driver.travelled = avoid.AVOID, 1, 1.0
+    out = back_up(driver, corridor_scan(0.8, 0.8), (0.1, 0.0))
     backwards = [c for c in out if c[1] < 0]
     assert driver.recoveries == 1 and backwards
     assert all(c[0] < 0 for c in backwards)          # steering right = nose turns left
     # 0.4 m at 0.4 m/s
     assert 0.9 < len(backwards) * 0.025 < 1.2
     first = next(i for i, c in enumerate(out) if c[1] < 0)
-    assert first >= driver.p['stuck_time'] / 0.025 - 1      # waited stuck_time first
-    assert out[-1][1] == 0.0                                 # then gap follow's command again
+    # waited stuck_time, then reverse_pause at speed 0
+    wait = (driver.p['stuck_time'] + driver.p['reverse_pause']) / 0.025
+    assert wait - 2 <= first <= wait + 2
+    assert out[-1] == (0.1, 0.0)                      # then gap follow's command again
+
+
+def test_backs_up_when_jammed_with_a_forward_command(track, path):
+    """Pushed against a wall (0.2 m beside the laser) while gap follow still asks for 0.5 m/s:
+    the pose doesn't move, so it backs up (straight: the wall is beside the car)."""
+    driver = make_driver(track, path)
+    driver.mode, driver.side, driver.travelled = avoid.AVOID, 1, 1.0
+    out = back_up(driver, corridor_scan(0.2, 1.2), (0.3, 0.5))
+    backwards = [c for c in out if c[1] < 0]
+    assert driver.recoveries == 1 and backwards and all(c[0] == 0.0 for c in backwards)
+
+
+def test_not_stuck_at_the_start_or_in_the_open(track, path):
+    """Standing at the start (not driven yet), or standing in the open (deadman released):
+    no backing up."""
+    driver = make_driver(track, path)
+    driver.mode = avoid.AVOID
+    out = back_up(driver, corridor_scan(0.2, 1.2), (0.3, 0.5), scans=100)
+    assert driver.recoveries == 0 and all(c[1] >= 0 for c in out)
+    driver = make_driver(track, path)
+    driver.mode, driver.travelled = avoid.TRACK, 1.0
+    back_up(driver, corridor_scan(0.8, 0.8), (0.3, 0.5), scans=100)
+    assert driver.recoveries == 0
+
+
+def test_backs_up_when_pinned_at_a_wall_in_track(track, path):
+    """Pure pursuit pushed the car against a wall (the brake holds it): TRACK -> AVOID,
+    backwards."""
+    driver = make_driver(track, path)
+    driver.travelled = 1.0
+    normals = avoid.path_normals(path)
+    heading = math.atan2(*(path[5] - path[0])[::-1])
+    x, y = path[10] - 0.6 * normals[10]               # 0.6 m right of the line: at the wall
+    pose = (x, y, heading)
+    scan = track.raycast(np.array([pose]), ANGLES)[0]
+    assert driver.near_body(scan, ANGLES[0], INC)
+    out = []
+    for k in range(120):
+        mode, command, _ = driver.step(0.025 * k, pose, 10, 0.0, scan, ANGLES[0], INC, 0.0,
+                                       path[28], cap=0.5)
+        out.append((mode, command))
+    assert any(m == avoid.AVOID and c[1] < 0 for m, c in out)
+    assert driver.recoveries == 1
+
+
+def test_a_wall_not_in_the_map_is_not_an_obstacle(track, path):
+    """A 1.2 m strip sticking 0.3 m out of the mapped wall into the raceline corridor (top
+    straight) is dropped by the max_obstacle size check; a cone at the same place is not.
+    (Where a wall bends, only shorter pieces of such a strip are off the map; those still
+    count as obstacles.)"""
+    driver = make_driver(track, path)
+    i = int(round(12.5 / driver.spacing))
+    heading = math.atan2(*(path[i + 5] - path[i])[::-1])
+    pose = (path[i, 0], path[i, 1], heading)
+    strip = sim2d.wall_strips(track, path, [13.7], inset=0.3)
+    clean = track.raycast(np.array([pose]), ANGLES)[0]
+    scan = np.minimum(clean, sim2d.rect_ranges(pose, ANGLES, strip))
+    raw = avoid.scan_points(scan, ANGLES[0], INC, pose)
+    raw = raw[~driver.mask.near_wall(raw)]
+    inside, _ = avoid.corridor_mask(raw, path, i, 0.0, 2.0, driver.p['corridor_half_width'])
+    assert inside.sum() > 20                         # the strip is off the map, on the line ...
+    assert len(driver.obstacles(scan, ANGLES[0], INC, pose)) == 0      # ... but too long
+    cone = [sim2d.offset_point(path, 13.7, 0.0) + (0.14,)]
+    scan = np.minimum(clean, sim2d.circle_ranges(pose, ANGLES, cone))
+    assert len(driver.obstacles(scan, ANGLES[0], INC, pose)) > 8
+
+
+def test_chicane_cones_get_their_own_sides(track, path):
+    """Two cones 1 m apart, the first left of the line, the second right: the side is chosen
+    for the first only (pass it on the right), not for both together."""
+    driver = make_driver(track, path)
+    cones = sim2d.chicane(path, 1.5, 1.0, first=1)
+    heading = math.atan2(*(path[5] - path[0])[::-1])
+    pose = (path[0, 0], path[0, 1], heading)
+    scan = np.minimum(track.raycast(np.array([pose]), ANGLES)[0],
+                      sim2d.circle_ranges(pose, ANGLES, cones))
+    for k in range(3):
+        mode, _, _ = driver.step(0.025 * k, pose, 0, 0.5, scan, ANGLES[0], INC, 0.0, path[18])
+    assert mode == avoid.AVOID and driver.side == -1
+    # beside the first cone: the second one is next, passed on the left
+    s1 = 1.5 / driver.spacing
+    i = int(round(s1)) + 2
+    heading = math.atan2(*(path[i + 5] - path[i])[::-1])
+    normals = avoid.path_normals(path)
+    x, y = path[i] - 0.15 * normals[i]
+    pose = (x, y, heading)
+    scan = np.minimum(track.raycast(np.array([pose]), ANGLES)[0],
+                      sim2d.circle_ranges(pose, ANGLES, cones))
+    for k in range(3, 6):
+        mode, _, _ = driver.step(0.025 * k, pose, i, 0.5, scan, ANGLES[0], INC, 0.0,
+                                 path[i + 18])
+    assert mode == avoid.AVOID and driver.side == 1
+
+
+def test_watchdog_ends_a_long_avoid(track, path):
+    """Something just off the line (in the corridor, not on the line itself) that never goes
+    away: back to TRACK after max_avoid_time."""
+    driver = make_driver(track, path)
+    heading = math.atan2(*(path[5] - path[0])[::-1])
+    pose = (path[0, 0], path[0, 1], heading)
+    post = [sim2d.offset_point(path, 1.0, 0.31) + (0.08,)]     # inner face 0.23 m off the line
+    scan = np.minimum(track.raycast(np.array([pose]), ANGLES)[0],
+                      sim2d.circle_ranges(pose, ANGLES, post))
+    modes, reasons = [], []
+    for k in range(240):
+        mode, _, _ = driver.step(0.025 * k, pose, 0, 0.5, scan, ANGLES[0], INC, 0.0, path[18])
+        modes.append(mode)
+        reasons.append(driver.reason)
+    first = modes.index(avoid.AVOID)
+    back = modes.index(avoid.TRACK, first)
+    assert abs((back - first) * 0.025 - driver.p['max_avoid_time']) < 0.1
+    assert 'watchdog' in reasons[back]
 
 
 def test_a_moving_object_is_told_apart_from_a_still_one(track, path):
@@ -227,7 +351,7 @@ def returns(log, settle=2.0):
     switch (the next box may come before it has settled)."""
     t, m = log['t'], log['mode']
     out = []
-    for i in np.flatnonzero(np.diff(m) == -1):
+    for i in np.flatnonzero((m[1:] == 0) & (m[:-1] != 0)):
         window = (t > t[i]) & (t < t[i] + settle)
         if window.any():
             out.append(log['offset'][window].min())
@@ -265,3 +389,13 @@ def test_overtakes_a_slower_car_and_returns_to_the_line(track):
     assert not log['contact'].any()
     assert log['progress'][-1] > log['opp_progress'][-1] + 5.0    # passed it
     assert log['switches'] >= 2 and (back < 0.2).all()
+
+
+def test_chicanes_pass_without_contact(track, path):
+    """Car session 1: a chicane (cones 1 m apart on opposite sides of the line) on each
+    straight, solid walls and cones; one cone at a time, no contact, no backing up."""
+    cones = sim2d.chicane(path, 1.5, 1.0, first=1) + sim2d.chicane(path, 10.5, 1.0, first=-1)
+    log = sim2d.run_laps(track, 'track', laps=1, speed_scale=0.3, avoid_on=True,
+                         adaptive_speed=True, cones=cones, solid=True, max_time=60.0)
+    print('\n', sim2d.summary(log), ' switches', log['switches'])
+    assert log['laps'] == 1 and not log['contact'].any() and log['recoveries'] == 0

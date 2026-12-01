@@ -15,10 +15,12 @@ With avoid on (avoid.Driver), every /scan is checked for obstacles on the
 raceline ahead (the map comes from /map_server/map, like the filter's):
   mode TRACK  - pure pursuit's command goes out on /drive (on every pose)
   mode AVOID  - gap follow's command goes out on /drive (on every scan), at most
-                pure pursuit's speed; backwards for a moment when stuck
+                pure pursuit's speed; backwards for a moment when stuck (also
+                when stuck against something in TRACK)
   mode FOLLOW - pure pursuit steers, at most the speed that keeps the gap to
                 the other car (on every pose)
-In every mode the speed is 0 while the time-to-collision brake is on.
+In every mode the speed is 0 while the time-to-collision brake is on. Each mode
+change is logged with its reason (obstacle size and place, side, stuck, ...).
 Published: /controller/mode (Int8, 0 TRACK / 1 AVOID / 2 FOLLOW),
 /controller/offset (Float32, m from the raceline), on /dynamic_viz: obstacle
 points (id 2, orange) and the other car's predicted points (id 3, magenta).
@@ -112,6 +114,7 @@ class Controller(Node):
         self.track_speed = None       # pure pursuit's latest speed command (AVOID's limit)
         self.steering = 0.0
         self.mode = avoid.TRACK
+        self.last_reason = ''
 
         self.pub_drive = self.create_publisher(
             AckermannDriveStamped, p['drive_topic'], 10)
@@ -207,7 +210,12 @@ class Controller(Node):
             msg.ranges, msg.angle_min, msg.angle_increment, self.steering,
             self.goal, self.track_speed)
         if mode != self.mode:
-            self.get_logger().info('mode %s -> %s' % (MODES[self.mode], MODES[mode]))
+            self.get_logger().info('mode %s -> %s: %s' % (
+                MODES[self.mode], MODES[mode], self.driver.reason))
+            self.last_reason = self.driver.reason
+        elif self.driver.reason != self.last_reason:
+            self.get_logger().info('%s: %s' % (MODES[mode], self.driver.reason))
+            self.last_reason = self.driver.reason
         self.mode = mode
         self.pub_mode.publish(Int8(data=int(self.mode)))
         if self.mode == avoid.AVOID:

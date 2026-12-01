@@ -17,6 +17,9 @@ Args:
                overrides k of the noise configs (empty = experiment.yaml)
   avoid        true | false: follow the gap around obstacles that aren't in
                the map (empty = experiment.yaml, which has it on)
+  demo         1 | 2 | 3: the course demo. 1 and 2 turn off the search for
+               the other car (track_moving), so nothing is taken for a car
+               and FOLLOW never happens; 3 turns it on (empty = experiment.yaml)
   replay       true = filter + map server only, for scripts/replay.sh; the
                filter's outputs move to /replay/pf/... so they don't mix with
                the /pf/... messages played back from the bag
@@ -59,6 +62,9 @@ def launch_setup(context):
     sim = arg('sim').lower() == 'true'
     replay = arg('replay').lower() == 'true'
     waypoints = arg('waypoints')
+    demo = arg('demo')
+    if demo not in ('', '1', '2', '3'):
+        raise RuntimeError('demo must be 1, 2 or 3')
     if config not in CONFIGS:
         raise RuntimeError('config must be one of ' + ', '.join(CONFIGS))
     adaptive_noise, adaptive_speed = CONFIGS[config]
@@ -110,6 +116,7 @@ def launch_setup(context):
                 'waypoints': waypoints,
                 **({'avoid': arg('avoid').lower() == 'true'}
                    if arg('avoid') else {}),
+                **({'track_moving': demo == '3'} if demo else {}),
             }],
         ))
 
@@ -150,5 +157,6 @@ def generate_launch_description():
         DeclareLaunchArgument('noise_speed_gain', default_value=''),
         DeclareLaunchArgument('replay', default_value='false'),
         DeclareLaunchArgument('avoid', default_value=''),
+        DeclareLaunchArgument('demo', default_value=''),
         OpaqueFunction(function=launch_setup),
     ])

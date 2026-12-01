@@ -80,6 +80,16 @@ class World:
             return 0.0
         return float(self.dist[int(cy), int(cx)]) * self.resolution
 
+    def clearances(self, points):
+        """clearance() for many points at once."""
+        points = np.asarray(points, dtype=float).reshape(-1, 2)
+        cx, cy = self.to_cell(points[:, 0], points[:, 1])
+        h, w = self.dist.shape
+        ok = (cx >= 0) & (cx < w) & (cy >= 0) & (cy < h)
+        out = np.zeros(len(points))
+        out[ok] = self.dist[cy[ok].astype(np.intp), cx[ok].astype(np.intp)] * self.resolution
+        return out
+
     def raycast(self, poses, angles):
         """Ranges (m), shape (len(poses), len(angles))."""
         poses = np.asarray(poses, dtype=float)
@@ -187,11 +197,24 @@ def contact(world, pose, rects, circles=()):
     """True if the car touches a wall, one of the rectangles or one of the circles."""
     me = car_rect(pose)
     pts = outline(me)
-    if min(world.clearance(x, y) for x, y in pts) < world.resolution:
+    if world.clearances(pts).min() < world.resolution:
         return True
     if any(rect_distance(c[:2], me) < c[2] for c in circles):
         return True
     return any(inside(pts, r).any() or inside(outline(r), me).any() for r in rects)
+
+
+def depth(world, pose, rects, circles=()):
+    """How far the car is into walls / rectangles / circles (m, 0 = not touching): used to let
+    a car that touches something move only so that it doesn't go further in."""
+    me = car_rect(pose)
+    pts = outline(me)
+    d = float(np.maximum(world.resolution - world.clearances(pts), 0.0).sum())
+    for c in circles:
+        d += max(c[2] - rect_distance(c[:2], me), 0.0)
+    for r in rects:
+        d += float(inside(pts, r).sum() + inside(outline(r), me).sum()) * 0.01
+    return d
 
 
 def path_pose(path, s):
@@ -218,6 +241,42 @@ def random_boxes(path, n=3, seed=0, min_gap=3.0, size=0.3, start=3.0):
     return boxes
 
 
+def offset_point(path, s, lateral):
+    """The point `lateral` m to the left of the raceline at arc length s."""
+    x, y, yaw = path_pose(path, s)
+    return x - lateral * np.sin(yaw), y + lateral * np.cos(yaw)
+
+
+def chicane(path, s, gap=1.0, lateral=0.3, first=1, diameter=0.28):
+    """Two cones `gap` m apart along the raceline, the first `lateral` m to its left
+    (first=1) or right (first=-1), the second as far to the other side."""
+    r = diameter / 2
+    return [offset_point(path, s, first * lateral) + (r,),
+            offset_point(path, s + gap, -first * lateral) + (r,)]
+
+
+def wall_strips(world, path, places, inset=0.2, length=1.2, thickness=0.05):
+    """Thin boxes along the wall nearest the raceline at each arc length in `places`, sticking
+    `inset` m out of the mapped wall into the track: a wall that is not where the map has it."""
+    out = []
+    for s in places:
+        x, y, yaw = path_pose(path, s)
+        nx, ny = -np.sin(yaw), np.cos(yaw)
+        steps = np.arange(0.05, 2.0, 0.01)
+        best = None
+        for sign in (1.0, -1.0):
+            c = world.clearances(np.column_stack([x + sign * steps * nx, y + sign * steps * ny]))
+            hit = np.flatnonzero(c < world.resolution)
+            if len(hit) and (best is None or steps[hit[0]] < best[1]):
+                best = (sign, steps[hit[0]])
+        if best is None:
+            continue
+        sign, d = best
+        m = d - inset + thickness / 2
+        out.append((x + sign * m * nx, y + sign * m * ny, yaw, length, thickness))
+    return out
+
+
 def random_cones(path, n=4, seed=0, min_gap=1.5, diameter=0.28, start=3.0):
     """n round cones (x, y, radius) centred on the raceline at random places, at least min_gap
     m apart along it and not within `start` m after its start."""
@@ -233,7 +292,7 @@ def random_cones(path, n=4, seed=0, min_gap=1.5, diameter=0.28, start=3.0):
 def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
              noise_speed_gain=0.0, particles=500, init_error=(0.3, -0.2, 0.2),
              events=(), max_time=None, seed=0, sim_dt=0.005, pf_dt=0.025,
-             avoid_on=False, boxes=(), cones=(), opponent=None):
+             avoid_on=False, boxes=(), cones=(), opponent=None, solid=False, params=None):
     """Drive `laps` laps from the raceline start. Returns a dict of per-update arrays.
 
     events: (time s, kind, value) - 'kidnap' (dx, dy, dyaw) moves the real car; 'reset'
@@ -245,9 +304,15 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
     opponent: {'speed': m/s, 'ahead': m, 'wobble': m} - a car driving the raceline, starting
     `ahead` m in front of us, swaying up to `wobble` m sideways (6 s period); it doesn't react
     to us.
+    solid: walls, boxes and cones stop the car (a step further into one is undone and the speed
+    set to 0, the odometry reads 0 too; moving off or scraping along it without turning is
+    allowed), as on the real car;
+    else the car drives through them.
+    params: controller parameters to change (on top of experiment.yaml).
     """
     rng = np.random.default_rng(seed)
     pf_params, ctl = experiment_params()
+    ctl.update(params or {})
     pf_keep = {k: v for k, v in pf_params.items() if k in mcl.DEFAULTS}
     pf_keep.update(max_particles=particles, noise_speed_gain=noise_speed_gain)
     pf = mcl.ParticleFilter(world.grid, world.raycast, rng=rng, **pf_keep)
@@ -274,6 +339,7 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
     odom_anchor = None
     pf.init_pose(car[0] + init_error[0], car[1] + init_error[1], car[2] + init_error[2])
     steer = command = 0.0
+    blocked = False          # a step was blocked by a wall/cone since the last log entry
     events = sorted(events)
     occluded_until = -1.0
 
@@ -299,7 +365,23 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
         # car physics: speed follows the command with an acceleration limit
         v += np.clip(command - v, -9.5 * sim_dt, 7.0 * sim_dt)
         yaw_rate = v * np.tan(steer) / ctl['wheelbase']
-        car = car + [v * np.cos(car[2]) * sim_dt, v * np.sin(car[2]) * sim_dt, yaw_rate * sim_dt]
+        step = np.array([v * np.cos(car[2]) * sim_dt, v * np.sin(car[2]) * sim_dt,
+                         yaw_rate * sim_dt])
+        moved = car + step
+        if solid and contact(world, moved, list(boxes), cones):
+            now = depth(world, car, list(boxes), cones)
+            if depth(world, moved, list(boxes), cones) > now:
+                # a corner against a wall: the car scrapes along it without turning
+                moved = car + step * [1.0, 1.0, 0.0]
+                if depth(world, moved, list(boxes), cones) > now:
+                    moved = None
+            blocked = True
+            if moved is None:
+                v, yaw_rate = 0.0, 0.0       # blocked: the car can't go further in
+            else:
+                car = moved
+        else:
+            car = moved
         # odometry: 2 % speed error, 3 % yaw rate error, a little noise
         v_o = v * 1.02 + rng.normal(0, 0.02)
         w_o = yaw_rate * 0.97 + rng.normal(0, 0.02)
@@ -365,8 +447,9 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
         log['clearance'].append(world.clearance(car[0], car[1]))
         log['lap'].append(lap)
         log['mode'].append(mode)
-        log['contact'].append(contact(world, car, rects, cones)
-                              if rects or cones or driver else False)
+        log['contact'].append(blocked or (contact(world, car, rects, cones)
+                                          if rects or cones or driver else False))
+        blocked = False
         log['progress'].append((lap * len(path) + idx) * spacing)
         log['opp_progress'].append(np.nan if opp_s is None else opp_s)
     out = {k: np.array(val) for k, val in log.items()}

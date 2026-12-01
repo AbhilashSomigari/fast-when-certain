@@ -49,7 +49,15 @@ controller:
     curve_before: 1.5             # m  pass on the outside if it has outside_room
     outside_room: 0.25            # m beside the obstacle, to the walls grown by wall_margin
                                   # (the inside would need a tighter turn than the car can make)
-    new_obstacle: 1.0             # m further along than the last obstacle: choose the side again
+    new_obstacle: 0.4             # m: the nearest obstacle ahead starting this much further along
+                                  # than the one the side was chosen for gets its own side
+                                  # (a chicane: one cone at a time)
+    max_obstacle: 0.7             # m: off-map runs longer than this are walls not where the map
+                                  # has them, not obstacles (cone ~0.3, the other car ~0.6)
+    track_moving: true            # look for the other car (launch demo:=1/2 -> false, 3 -> true)
+    max_avoid_time: 4.0           # s in AVOID, after which a clear narrow corridor is enough
+    watch_half_width: 0.2         # m: ... that narrow corridor: either side of the raceline,
+    watch_ahead: 1.5              # m  this far ahead
     min_points: 8                 # scan points that count as an obstacle
     enter_scans: 2                # scans in a row before switching to AVOID
     avoid_max_speed: 2.0          # m/s cap while avoiding (and never above pure pursuit's speed)
@@ -74,12 +82,17 @@ controller:
     obstacle_margin: 0.12         # m kept from a cone or box while passing it
     window_ahead: 0.3             # m: only obstacle points this far ahead set the passing side
     max_offset: 0.65              # m: gap follow keeps the car within this of the raceline
-    # stuck in AVOID (no arc to drive, standing still): back up, then try again
-    stuck_time: 1.0               # s standing still before backing up (999 = never back up)
-    reverse_speed: 0.4            # m/s
-    reverse_dist: 0.4             # m per try (two tries on one side, then the other side)
+    # stuck (pose not moving stuck_move in stuck_time while touching something, or no arc
+    # to drive in AVOID; TRACK or AVOID): stop, back up, then gap follow, then the line
+    stuck_time: 1.0               # s (999 = never back up)
+    stuck_move: 0.05              # m
+    stuck_near: 0.1               # m beside the car's body that counts as touching
+    reverse_pause: 0.2            # s at speed 0 first (ESC brake -> reverse)
+    reverse_speed: 0.4            # m/s (set from the reverse check on the car)
+    reverse_dist: 0.4             # m per try, from the pose (two tries on one side, then the other)
     reverse_time: 2.0             # s at most per try
     rear_clearance: 0.1           # m: stop backing up when something is this close to the rear
+    recover_hold: 1.0             # s of gap follow after backing up
     # follow the gap while avoiding (fwc_controller/gap_follow.py, gap-follow lab values)
     gap_fov_deg: 70.0
     gap_max_range: 6.0

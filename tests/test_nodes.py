@@ -21,7 +21,8 @@ experiment_launch = importlib.import_module('experiment_launch')
 
 FULL_ANGLES = np.linspace(-2.35, 2.35, 1080)
 LAUNCH_DEFAULTS = {'config': 'baseline', 'speed_scale': '0.6', 'sim': 'false', 'replay': 'false',
-                   'waypoints': '', 'particles': '', 'noise_speed_gain': '', 'avoid': ''}
+                   'waypoints': '', 'particles': '', 'noise_speed_gain': '', 'avoid': '',
+                   'demo': ''}
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +67,14 @@ def test_configs_switch_noise_and_speed():
     assert nodes['controller'][0]['waypoints'] == 'levine.csv'
     assert launch(config='baseline', noise_speed_gain='0.25')['particle_filter'][0][
         'noise_speed_gain'] == 0.0
+
+
+def test_demo_arg_switches_the_other_car_search():
+    assert launch()['controller'][0]['track_moving'] is True        # experiment.yaml
+    for demo, moving in (('1', False), ('2', False), ('3', True)):
+        assert launch(demo=demo)['controller'][0]['track_moving'] is moving
+    with pytest.raises(RuntimeError):
+        launch(demo='4')
 
 
 def test_replay_runs_the_filter_alone_on_replay_topics():

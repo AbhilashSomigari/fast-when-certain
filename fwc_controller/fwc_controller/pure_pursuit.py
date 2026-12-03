@@ -13,7 +13,8 @@ Path preparation (once, at start-up):
                         (v = sqrt(a_lat / |kappa|)), then a backward pass so
                         the car can brake in time for the next corner.
 
-Every pose update:
+Every pose update (speed = the slowest profile speed from the nearest
+waypoint to speed_preview s ahead at the current speed, x speed_scale):
   4. nearest_index    - closest waypoint, searched in a window ahead of the
                         previous one (global search on the first call,
                         and again whenever that is > 1 m off).
@@ -237,8 +238,11 @@ class PurePursuit:
                  lookahead_speed_gain=0.05, wheelbase=0.3302,
                  max_steering=0.4189, speed_scale=1.0, search_window=100,
                  adaptive_speed=False, conf_min_speed=0.8,
-                 conf_rise_rate=0.5, lookahead_conf_gain=0.3):
+                 conf_rise_rate=0.5, lookahead_conf_gain=0.3,
+                 speed_preview=0.0):
         self.path = path
+        self.spacing = float(np.mean(np.hypot(*np.diff(path, axis=0).T)))
+        self.speed_preview = speed_preview
         self.speeds = speeds
         self.lookahead_distance = lookahead_distance
         self.lookahead_speed_gain = lookahead_speed_gain
@@ -264,7 +268,11 @@ class PurePursuit:
         """
         self.index = nearest_index(self.path, x, y, self.index,
                                    self.search_window)
-        command = self.speed_scale * float(self.speeds[self.index])
+        # the slowest profile speed from here to speed_preview s ahead: the
+        # car (ROS, VESC) needs that long to act, so it brakes for a bend early
+        ahead = int(self.speed_preview * abs(speed) / self.spacing)
+        window = (self.index + np.arange(ahead + 1)) % len(self.speeds)
+        command = self.speed_scale * float(self.speeds[window].min())
         lookahead = (self.lookahead_distance
                      + self.lookahead_speed_gain * abs(speed))
         if self.adaptive_speed:

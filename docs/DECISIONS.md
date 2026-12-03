@@ -122,3 +122,38 @@
   - The log gives the reason for each switch.
 - **Trade-offs:** Where a misplaced wall bends, only short pieces of it are off the map; those still count. A persistent object just off the line gives TRACK ↔ AVOID every ~4 s.
 - **Status:** Accepted
+
+## D-017: A speed profile for ≥ 2 m/s, tuned on a car-like sim (2026-12-02)
+- **Problem:** The course needs a top speed of at least 2 m/s in all three demos. The car did well at `speed_scale` 0.3 (0.45–1.5 m/s) but hit walls at 1.0 (1.5–5 m/s). `speed_scale` scaled the bends as much as the straights, and the 2D sim (no latency, instant steering, unlimited grip) drove 5 m/s cleanly, so it couldn't say what the car survives.
+- **Decision:**
+  - The sim gets command latency, a servo rate limit and a grip limit. `CAR_LIKE` (0.1 s, 6 rad/s, 3 m/s²) is chosen so the Nov 30 profile crashes at 1.0 and does chicanes and cones at 0.3 about as well as the car did.
+  - New profile for scale 1.0: 2.4 m/s max, 2.5 m/s² lateral, 0.9 m/s floor, 2.5 m/s² braking.
+  - `speed_preview` 0.3 s: brake for a bend early.
+  - `avoid_max_speed` 1.0 (1.2 lost a 1 m chicane to latency), `overtake_max_speed` 1.2 while the other car is in view (at 1.0 the cars stayed side by side long enough to touch in a bend), `trigger_time` 0.5 (sees obstacles ~2.9 m ahead at 2.4 m/s).
+  - The sweep showed `lookahead_speed_gain` 0.2 only loosens tracking, so it stays at 0.05.
+- **Results (car-like sim, 3 laps):** clean laps at 1.0 reach 2.4 m/s on both straights, 0.07 m from the line, no contact, also with grip 2.2 or latency 0.25. Cones and the 0.5 m/s opponent did about as well as the old profile at 0.3 (see DEMOS.md).
+- **Trade-offs:** The sim calibration has only two car data points. Confidence slowing (`conf_high` 0.95, a sim value) and the VESC speed gain can still keep the real car under 2 m/s: check with `summarize.py` v_top / v_vs_cmd and the monitor's real top speed.
+- **Status:** Accepted
+
+## D-018: Confidence thresholds from the car, short beams left out (2026-12-03)
+- **Problem (session 2 bags):** On the car, the scan inlier ratio on clean laps is ~0.6 (p05 0.49), below the sim's `conf_low` 0.7. So `/pf/confidence` stayed at 0 for both demo bags, and `config:=both` capped the car at `conf_min_speed` (0.8 m/s): the commanded speed had a median of 0.80 and a max of 0.96 m/s. With those thresholds the car could never reach 2 m/s. Recomputing the ratio from the bag scans and the map gives the same number, so the filter is right: ~25 % of beams read longer than the map, 10–15 % shorter (cones, people). The other car right in front would block many more beams.
+- **Decision:** The inlier ratio leaves out beams shorter than the map by more than `inlier_threshold` (something not in the map). It still divides by at least `inlier_min_beams` (0.7) of all beams, so a half-blocked lidar still lowers it. On the bags this ratio is p01 0.53–0.57, p05 0.58–0.60, median 0.73, and the same in both demos (the old ratio dropped with cones: median 0.61 vs 0.67). Car thresholds: `conf_low` 0.35, `conf_high` 0.55. The 2D sim keeps 0.7 / 0.95 (`sim2d.SIM_CONFIDENCE`, its map is perfect).
+- **Trade-offs:** A lost filter that sees walls closer than the map at its wrong pose loses some of those beams from the count. The kidnap and occlusion tests still drop confidence below 0.3.
+- **Status:** Accepted
+
+## D-019: Passing lanes, not gap follow, for the other car (2026-12-03)
+- **Problem:** Demo 3's other car now drives a steady ~2 m/s. The old overtake (gap follow with the other car's predicted points, capped at 1.2 m/s) can't pass anything that fast, and gap follow's short arcs and per-scan steering are jerky at 2–3 m/s on a 1.4–2 m wide track.
+- **Decision:** `overtake.py` (launch `demo:=3`; gap follow stays for cones in demos 1 and 2):
+  - Pure pursuit always drives: TRACK the raceline, FOLLOW a gap behind the other car, PASS on a lane beside the raceline. The lane is up to 0.55 m out, kept off the walls, with no inside lane through bends tighter than 1 m.
+  - The other car is tracked along the raceline: its rear relative to our laser, and its speed from a 0.6 s least-squares slope.
+  - A pass starts only when a forward simulation (4 s) says it finishes without the bodies coming within 5 cm (+5 cm drift), and the merge after it isn't caught in the next bend (2 s). That check uses a slower lateral move and a slightly faster other car than the one that keeps the pass going.
+  - The followed line moves out gradually, and the simulation models pure pursuit's ~1 m lag behind it.
+  - FOLLOW waits on the lane with more room ahead, and closes to 0.3 m once it is clear of the other car's line.
+  - Never brake with the other car behind us. Abort a pass that stops working before we're alongside.
+- **Findings (sim) that shaped it:**
+  - A sideways step to the lane in a bend at 2 m/s threw the car into the wall (hence the gradual line).
+  - On the outside of a bend, progress along the raceline is v / (1 − κd), so outside passes in bends lose.
+  - Braking after a pass got us rear-ended.
+  - At the start/finish line the other car's position wrapped, so its speed read 0 (fixed by unwrapping).
+- **Trade-offs:** The track is the limit. Lanes wide enough for two cars side by side exist on ~7 m each side (left: bottom and top straight; right: outside of the right-hand bend), and there is none round the hairpin. Against a steady 2 m/s car, a pass fits only if it starts at s ≈ 6–9 and our straights do ≥ 3.6 m/s (speed_scale 1.5, which needs ~5.5 m/s² of grip). Otherwise the car follows it, without contact.
+- **Status:** Accepted

@@ -25,6 +25,7 @@ for _pkg in ('fwc_pf', 'fwc_controller', 'analysis'):
 from fwc_pf import mcl  # noqa: E402
 from fwc_controller import avoid  # noqa: E402
 from fwc_controller import gap_follow  # noqa: E402
+from fwc_controller import overtake  # noqa: E402
 from fwc_controller import pure_pursuit as pp  # noqa: E402
 from plot_run import read_pgm  # noqa: E402
 
@@ -36,6 +37,11 @@ ANGLES = FULL_ANGLES[::18]
 INC = FULL_ANGLES[1] - FULL_ANGLES[0]
 CAR_LENGTH, CAR_WIDTH = 0.5, 0.3
 CAR_BACK = 0.35          # m from the pose (laser) to the rear of the car
+# a car closer to the real one: latency, servo speed and grip (calibrated against the car
+# sessions: the Nov 30 profile hits a wall at speed_scale 1.0 and does demo 2 well at 0.3)
+CAR_LIKE = {'latency': 0.1, 'steer_rate': 6.0, 'grip': 3.0}
+# the sim's map is perfect (inlier ~0.95 when localized); experiment.yaml has the car's values
+SIM_CONFIDENCE = {'conf_low': 0.7, 'conf_high': 0.95}
 
 
 def load_yaml(path):
@@ -292,7 +298,8 @@ def random_cones(path, n=4, seed=0, min_gap=1.5, diameter=0.28, start=3.0):
 def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
              noise_speed_gain=0.0, particles=500, init_error=(0.3, -0.2, 0.2),
              events=(), max_time=None, seed=0, sim_dt=0.005, pf_dt=0.025,
-             avoid_on=False, boxes=(), cones=(), opponent=None, solid=False, params=None):
+             avoid_on=False, boxes=(), cones=(), opponent=None, solid=False, params=None,
+             latency=0.0, steer_rate=None, grip=None, overtake_on=False):
     """Drive `laps` laps from the raceline start. Returns a dict of per-update arrays.
 
     events: (time s, kind, value) - 'kidnap' (dx, dy, dyaw) moves the real car; 'reset'
@@ -301,14 +308,21 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
     avoid_on: run avoid.Driver (TRACK / AVOID) on the full scan, as the controller node does.
     boxes: static rectangles (x, y, yaw, length, width) that the map doesn't have.
     cones: static circles (x, y, radius) that the map doesn't have.
-    opponent: {'speed': m/s, 'ahead': m, 'wobble': m} - a car driving the raceline, starting
-    `ahead` m in front of us, swaying up to `wobble` m sideways (6 s period); it doesn't react
-    to us.
+    opponent: {'speed': m/s, 'ahead': m, 'wobble': m, 'offset': m} - a car driving the
+    raceline (shifted `offset` m to its left), starting `ahead` m in front of us, swaying up to
+    `wobble` m sideways (6 s period), at a steady speed, bends included; it doesn't react to us.
+    overtake_on: run overtake.Overtaker (TRACK / FOLLOW / PASS on passing lanes, demo 3)
+    instead of avoid.Driver, as the controller node does with demo:=3.
     solid: walls, boxes and cones stop the car (a step further into one is undone and the speed
     set to 0, the odometry reads 0 too; moving off or scraping along it without turning is
     allowed), as on the real car;
     else the car drives through them.
     params: controller parameters to change (on top of experiment.yaml).
+    latency: s from a command to the car acting on it (ROS, VESC, servo).
+    steer_rate: rad/s the steering servo can turn at most (None = at once).
+    grip: m/s^2 lateral acceleration the tyres hold; faster than that in a bend the car
+    understeers (its path curvature is capped at grip / v^2). None = no limit.
+    The defaults are the ideal car; tests/demo_sim.py uses CAR_LIKE.
     """
     rng = np.random.default_rng(seed)
     pf_params, ctl = experiment_params()
@@ -316,14 +330,31 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
     pf_keep = {k: v for k, v in pf_params.items() if k in mcl.DEFAULTS}
     pf_keep.update(max_particles=particles, noise_speed_gain=noise_speed_gain)
     pf = mcl.ParticleFilter(world.grid, world.raycast, rng=rng, **pf_keep)
-    conf = mcl.Confidence(pf_params['conf_low'], pf_params['conf_high'], pf_params['conf_alpha'])
+    conf = mcl.Confidence(SIM_CONFIDENCE['conf_low'], SIM_CONFIDENCE['conf_high'],
+                          pf_params['conf_alpha'])
     path, speeds = load_path(path_name, ctl)
     pursuit = pp.PurePursuit(
         path, speeds, ctl['lookahead_distance'], ctl['lookahead_speed_gain'],
         ctl['wheelbase'], ctl['max_steering'], speed_scale, ctl['search_window'],
         adaptive_speed, ctl['conf_min_speed'], ctl['conf_rise_rate'],
-        ctl['lookahead_conf_gain'])
+        ctl['lookahead_conf_gain'], ctl.get('speed_preview', 0.0))
     driver = None
+    overtaker = None
+    if overtake_on:
+        _, gap_params = avoid.split_params(ctl)
+        mask = avoid.WallMask(world.occupied, world.resolution, world.origin,
+                              ctl.get('ot_wall_margin', overtake.DEFAULTS['wall_margin']))
+        overtaker = overtake.Overtaker(
+            path, speed_scale * speeds, mask,
+            overtake.lane_speed_fn(ctl['max_speed'], ctl['min_speed'], ctl['max_lateral_accel'],
+                                   ctl['max_decel'], speed_scale),
+            gap_follow.GapFollow(**gap_params), **overtake.split_params(ctl))
+        # one pure pursuit for the line the overtaker hands out (a lane, partly moved out)
+        lane_pursuit = pp.PurePursuit(
+            path, speeds, ctl['lookahead_distance'], ctl['lookahead_speed_gain'],
+            ctl['wheelbase'], ctl['max_steering'], speed_scale, ctl['search_window'],
+            adaptive_speed, ctl['conf_min_speed'], ctl['conf_rise_rate'],
+            ctl['lookahead_conf_gain'], ctl.get('speed_preview', 0.0))
     if avoid_on:
         avoid_params, gap_params = avoid.split_params(ctl)
         mask = avoid.WallMask(world.occupied, world.resolution, world.origin,
@@ -339,6 +370,9 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
     odom_anchor = None
     pf.init_pose(car[0] + init_error[0], car[1] + init_error[1], car[2] + init_error[2])
     steer = command = 0.0
+    queue = []               # (time, steering, speed) commands still on their way
+    act_steer = act_cmd = 0.0   # what the car is acting on now
+    wheel = 0.0              # the steering angle the wheels are at
     blocked = False          # a step was blocked by a wall/cone since the last log entry
     events = sorted(events)
     occluded_until = -1.0
@@ -363,8 +397,17 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
                 occluded_until = t + value
 
         # car physics: speed follows the command with an acceleration limit
-        v += np.clip(command - v, -9.5 * sim_dt, 7.0 * sim_dt)
-        yaw_rate = v * np.tan(steer) / ctl['wheelbase']
+        while queue and queue[0][0] <= t:
+            _, act_steer, act_cmd = queue.pop(0)
+        if not latency:
+            act_steer, act_cmd = steer, command
+        step_max = np.inf if steer_rate is None else steer_rate * sim_dt
+        wheel += float(np.clip(act_steer - wheel, -step_max, step_max))
+        v += np.clip(act_cmd - v, -9.5 * sim_dt, 7.0 * sim_dt)
+        kappa = np.tan(wheel) / ctl['wheelbase']
+        if grip is not None and v * v * abs(kappa) > grip:
+            kappa = np.sign(kappa) * grip / (v * v)        # understeer
+        yaw_rate = v * kappa
         step = np.array([v * np.cos(car[2]) * sim_dt, v * np.sin(car[2]) * sim_dt,
                          yaw_rate * sim_dt])
         moved = car + step
@@ -396,10 +439,12 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
         if opponent is not None:
             opp_s = opponent['ahead'] + opponent['speed'] * t
             ox, oy, oyaw = path_pose(path, opp_s)
-            sway = opponent.get('wobble', 0.0) * np.sin(2 * np.pi * t / 6.0)
+            sway = (opponent.get('offset', 0.0)
+                    + opponent.get('wobble', 0.0) * np.sin(2 * np.pi * t / 6.0))
             ox, oy = ox - sway * np.sin(oyaw), oy + sway * np.cos(oyaw)
             rects.append(car_rect((ox, oy, oyaw)))
-        angles = FULL_ANGLES if (driver is not None or rects or cones) else ANGLES
+        angles = FULL_ANGLES if (driver is not None or overtaker is not None or rects or cones) \
+            else ANGLES
         truth = world.raycast(car[None, :], angles)[0]
         if rects:
             truth = np.minimum(truth, rect_ranges(car, angles, rects))
@@ -418,6 +463,21 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
         c = conf.update(pf.stats[0])
         steer_pp, command, goal = pursuit.step(pose[0], pose[1], pose[2], v_o, c, pf_dt)
         mode = avoid.TRACK
+        if overtaker is not None:
+            mode, _, cap = overtaker.step(t, pose, pursuit.index, v_o, full, FULL_ANGLES[0],
+                                          INC, steer)
+            if overtaker.target is not None:
+                points, line_speeds = overtaker.target
+                lane_pursuit.path = points
+                lane_pursuit.speeds = line_speeds / speed_scale
+                lane_pursuit.index = pursuit.index        # same waypoint numbering
+                lane_pursuit.confidence = pursuit.confidence
+                steer_pp, command, _ = lane_pursuit.step(pose[0], pose[1], pose[2], v_o, c,
+                                                         pf_dt)
+            if cap is not None:
+                command = min(command, cap)
+            if overtaker.braking:
+                command = 0.0
         if driver is not None:
             mode, cmd, _ = driver.step(t, pose, pursuit.index, v_o, full, FULL_ANGLES[0], INC,
                                        steer, goal, command)
@@ -429,6 +489,8 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
             if driver.braking:
                 command = 0.0
         steer = steer_pp
+        if latency:
+            queue.append((t + latency, steer, command))
 
         idx = pp.nearest_index(path, car[0], car[1])
         if last_idx > 0.8 * len(path) and idx < 0.2 * len(path):
@@ -448,7 +510,8 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
         log['lap'].append(lap)
         log['mode'].append(mode)
         log['contact'].append(blocked or (contact(world, car, rects, cones)
-                                          if rects or cones or driver else False))
+                                          if rects or cones or driver or overtaker
+                                          else False))
         blocked = False
         log['progress'].append((lap * len(path) + idx) * spacing)
         log['opp_progress'].append(np.nan if opp_s is None else opp_s)
@@ -456,7 +519,9 @@ def run_laps(world, path_name, laps=3, speed_scale=0.6, adaptive_speed=False,
     out['laps'] = lap
     out['err'] = np.hypot(*(out['pose'][:, :2] - out['true'][:, :2]).T)
     out['yaw_err'] = np.abs(mcl.wrap(out['pose'][:, 2] - out['true'][:, 2]))
-    out['switches'] = driver.switches if driver is not None else 0
+    out['switches'] = (driver.switches if driver is not None
+                       else overtaker.switches if overtaker is not None else 0)
+    out['passes'] = overtaker.passes if overtaker is not None else 0
     out['recoveries'] = driver.recoveries if driver is not None else 0
     return out
 

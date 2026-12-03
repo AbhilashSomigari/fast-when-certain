@@ -96,6 +96,8 @@ DEFAULTS = {
     'min_points': 8,
     'enter_scans': 2,
     'avoid_max_speed': 2.0,       # m/s: speed cap while avoiding
+    'overtake_max_speed': 2.0,    # m/s: ... while the other car is in view (passing it slowly
+                                  # keeps the two side by side for longer)
     # the other car
     'cluster_dist': 0.3,          # m: off-map points closer than this (beam to beam) are one object
     'moving_speed': 0.4,          # m/s: an object faster than this is the other car ...
@@ -735,7 +737,8 @@ class Driver:
         steer, command = self.gap.step(ranges, angle_min, inc, speed, target, allowed, pinch,
                                        extra, margin, obstacles, self.p['obstacle_margin'],
                                        self.near_line(pose))
-        return steer, min(command, self.p['avoid_max_speed'])
+        cap = self.p['overtake_max_speed'] if len(self.moving) else self.p['avoid_max_speed']
+        return steer, min(command, cap)
 
 
 def split_params(params):

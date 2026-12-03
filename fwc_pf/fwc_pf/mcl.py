@@ -19,6 +19,10 @@ Every update (ParticleFilter.update):
                 range ray cast from the map at the pose (how well the scan fits the map
                 there). Only the pose is used, not the particle cloud, so the motion noise
                 does not change it. This is the confidence signal.
+                With inlier_ignore_short, beams shorter than the map by more than the
+                threshold (something that isn't in the map: a cone, the other car right in
+                front) are left out of the count, but the count is never taken as less than
+                inlier_min_beams of all beams (a lidar half blocked still lowers it).
        spread - weighted std of the particle positions (m)
        ess    - effective sample size / number of particles
 """
@@ -39,6 +43,8 @@ DEFAULTS = {
     'motion_dispersion_theta': 0.25,  # rad per update
     'noise_speed_gain': 0.0,        # k, per m/s
     'inlier_threshold': 0.2,        # m
+    'inlier_ignore_short': True,    # leave out beams that hit something not in the map
+    'inlier_min_beams': 0.7,        # ... but divide by at least this fraction of the beams
 }
 
 
@@ -162,7 +168,13 @@ class ParticleFilter:
         measured = np.clip(np.nan_to_num(np.asarray(obs, dtype=float), nan=max_r, posinf=max_r),
                            0.0, max_r)
         expected = np.clip(self.expected_ranges, 0.0, max_r)
-        inlier = float(np.mean(np.abs(measured - expected) < self.p['inlier_threshold']))
+        residual = measured - expected
+        matched = float(np.sum(np.abs(residual) < self.p['inlier_threshold']))
+        count = float(len(residual))
+        if self.p['inlier_ignore_short']:
+            usable = float(np.sum(residual >= -self.p['inlier_threshold']))
+            count = max(usable, self.p['inlier_min_beams'] * count)
+        inlier = matched / max(count, 1.0)
         sq = np.sum((self.particles[:, :2] - self.pose[:2]) ** 2, axis=1)
         spread = float(np.sqrt(self.weights @ sq))
         ess = float(1.0 / np.sum(self.weights ** 2) / self.n)

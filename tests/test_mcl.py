@@ -141,3 +141,24 @@ def test_confidence_mapping_smoothing_reset():
 def test_unknown_parameter_is_rejected(world):
     with pytest.raises(ValueError):
         mcl.ParticleFilter(world.grid, world.raycast, conf_low=0.5)
+
+
+def test_inlier_ignores_what_is_not_in_the_map(world):
+    """The other car right in front (short beams) doesn't lower the inlier ratio; a wrong pose
+    and a lidar more than 30 % blocked still do."""
+    obs = world.raycast(START[None, :], sim2d.ANGLES)[0]
+    pf = make_pf(world, n=100)
+    pf.pose = START.copy()
+    pf.particles = np.tile(START, (100, 1))
+    car = np.abs(sim2d.ANGLES) < 0.35                # ~40 degrees in front: 0.6 m away
+    blocked = obs.copy()
+    blocked[car] = 0.6
+    assert pf.compute_stats(blocked, sim2d.ANGLES)[0] == 1.0
+    half = obs.copy()
+    half[sim2d.ANGLES > 0] = 0.3
+    assert pf.compute_stats(half, sim2d.ANGLES)[0] < 0.75
+    pf.pose = START + [0.0, 0.3, 0.3]
+    assert pf.compute_stats(obs, sim2d.ANGLES)[0] < 0.5
+    old = make_pf(world, n=100, inlier_ignore_short=False)
+    old.pose, old.particles = START.copy(), pf.particles
+    assert old.compute_stats(blocked, sim2d.ANGLES)[0] < 0.9

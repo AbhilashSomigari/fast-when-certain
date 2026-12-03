@@ -28,6 +28,12 @@ Rules (match docs/run_log.md):
   marker    - (optional) a stop of >= STOP_S within MARKER_RADIUS of a marker listed in a
               Floor markers table in docs/run_log.md; none listed = no marker error
   closure   - distance between the filter pose at the first and last stop on the start mark
+  v_top     - top speed over the laps from the filter pose (99th percentile of distance per
+              0.2 s), the number for the >= 2 m/s requirement
+  v_vs_odom, v_vs_cmd - median of that real speed / the odometry speed and / the commanded
+              (/drive) speed: far from 1 = the VESC's speed gain is off
+  inlier_p05, pf_hz - 5th percentile of the inlier ratio on the laps (a conf_high
+              candidate) and the filter's updates per second
   spread    - mean particle spread (m) during laps; compares noise gains k in replays
 """
 
@@ -68,6 +74,29 @@ def read_csv(csv_dir, name):
         return None
     data = np.genfromtxt(path, delimiter=',', names=True)
     return data if data.size > 1 else None
+
+
+def two_filters(pose, flips=20):
+    """(pose without the second stream, True) when two particle filters published on
+    /pf/pose/odom at once (e.g. a launch left running): the poses then alternate between two
+    tracks, which would count as jumps. Detected by poses far (> 0.3 m) from both neighbours
+    while the neighbours agree. Kept: each pose within 0.3 m of the last kept one, or any pose
+    after 0.5 s without one (a real jump still shows up)."""
+    def flipped(x, y):
+        a = np.hypot(np.diff(x), np.diff(y))
+        skip = np.hypot(x[2:] - x[:-2], y[2:] - y[:-2])
+        out = np.zeros(len(x), dtype=bool)
+        out[1:-1] = (a[:-1] > 0.3) & (a[1:] > 0.3) & (skip < 0.3)
+        return out
+    if len(pose) < 3 or flipped(pose['x'], pose['y']).sum() < flips:
+        return pose, False
+    keep = [0]
+    for i in range(1, len(pose)):
+        j = keep[-1]
+        if (np.hypot(pose['x'][i] - pose['x'][j], pose['y'][i] - pose['y'][j]) < 0.3
+                or pose['t'][i] - pose['t'][j] > 0.5):
+            keep.append(i)
+    return pose[keep], True
 
 
 def parse_name(csv_dir):
@@ -148,6 +177,38 @@ def failure_events(pose, teleop):
     return sorted(events, key=lambda e: e[1]), manual
 
 
+def pose_speed(pose, window=0.2):
+    """Real speed (m/s) from the filter's pose: distance over `window` s (NaN where the
+    messages are too sparse)."""
+    t = pose['t']
+    j = np.minimum(np.searchsorted(t, t + window), len(t) - 1)
+    dt = t[j] - t
+    with np.errstate(divide='ignore', invalid='ignore'):
+        v = np.hypot(pose['x'][j] - pose['x'], pose['y'][j] - pose['y']) / dt
+    v[dt < window / 2] = np.nan
+    return v
+
+
+def speed_check(pose, drive, in_laps):
+    """(top speed from the pose over the laps, median pose speed / odometry speed, median
+    pose speed / commanded speed) - the last two say how far the VESC's speed gain is off."""
+    v = pose_speed(pose)
+    ok = in_laps & np.isfinite(v)
+    if not ok.any():
+        return np.nan, np.nan, np.nan
+    top = float(np.nanpercentile(v[ok], 99))      # 99th: a pose jump is not a speed
+    moving = ok & (np.abs(pose['speed']) > 0.5)
+    odom = float(np.median(v[moving] / np.abs(pose['speed'][moving]))) if moving.any() \
+        else np.nan
+    cmd = np.nan
+    if drive is not None:
+        c = np.interp(pose['t'], drive['t'], drive['speed'])
+        moving = ok & (c > 0.5)
+        if moving.any():
+            cmd = float(np.median(v[moving] / c[moving]))
+    return top, odom, cmd
+
+
 def laps(path, pose, events, manual):
     """(t_start, t_end, completed, failed) per lap; clean laps with hand driving are dropped."""
     idx, _ = raceline_index(path, pose)
@@ -185,6 +246,10 @@ def summarize_bag(path, csv_dir, markers):
     if pose is None:
         print('skip %s: no pose.csv' % name)
         return None
+    pose, doubled = two_filters(pose)
+    if doubled:
+        print('WARNING %s: two particle filters were publishing (poses alternate); '
+              'kept one stream. Check `ros2 node list` on the car.' % name)
     events, manual = failure_events(pose, read_csv(csv_dir, 'teleop.csv'))
     lap_list = laps(path, pose, events, manual)
     _, xte = raceline_index(path, pose)
@@ -197,13 +262,19 @@ def summarize_bag(path, csv_dir, markers):
         in_laps |= (pose['t'] >= a) & (pose['t'] < b)
 
     stats = read_csv(csv_dir, 'stats.csv')
-    spread = np.nan
+    spread = inlier_p05 = pf_hz = np.nan
     if stats is not None:
         in_laps_stats = np.zeros(len(stats), dtype=bool)
         for a, b, _, _ in lap_list:
             in_laps_stats |= (stats['t'] >= a) & (stats['t'] < b)
         if in_laps_stats.any():
             spread = float(np.mean(stats['spread'][in_laps_stats]))
+            # conf_high candidate: 5th percentile of the inlier ratio on the laps
+            inlier_p05 = float(np.percentile(stats['inlier'][in_laps_stats], 5))
+            span = stats['t'][in_laps_stats]
+            if span[-1] > span[0]:
+                pf_hz = float(in_laps_stats.sum() / (span[-1] - span[0]))
+    v_top, v_odom, v_cmd = speed_check(pose, read_csv(csv_dir, 'drive.csv'), in_laps)
 
     stop_list = stops(pose)
     marker_err = []
@@ -229,6 +300,8 @@ def summarize_bag(path, csv_dir, markers):
         'spread': spread,
         'marker_err': float(np.mean(marker_err)) if marker_err else np.nan,
         'closure': float(closure),
+        'v_top': v_top, 'v_vs_odom': v_odom, 'v_vs_cmd': v_cmd,
+        'inlier_p05': inlier_p05, 'pf_hz': pf_hz,
         '_events': events, '_laps': lap_list,
     }
 
@@ -250,7 +323,8 @@ def results(path, csv_dirs):
     markers = read_markers()
     rows = [r for r in (summarize_bag(path, d, markers) for d in csv_dirs) if r]
     cols = ['bag', 'config', 'speed_scale', 'laps', 'failed', 'takeovers', 'jumps',
-            'lap_time', 'xte_mean', 'xte_max', 'spread', 'marker_err', 'closure']
+            'lap_time', 'xte_mean', 'xte_max', 'spread', 'marker_err', 'closure',
+            'v_top', 'v_vs_odom', 'v_vs_cmd', 'inlier_p05', 'pf_hz']
     print('Per bag (failures from the bag only; add wall touches from the run log):')
     print_table(rows, cols)
 

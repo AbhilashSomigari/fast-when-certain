@@ -44,6 +44,9 @@ def run(tmp_path_factory):
     spread[before] = np.linspace(0.08, 0.25, before.sum())
     write_csv(out / 'stats.csv', ['t', 'inlier', 'spread', 'ess'],
               np.column_stack([t, inlier, spread, rng.uniform(0.05, 0.15, len(t))]))
+    # commanded 2.5 m/s but driving 2.0: a VESC speed gain 20 % off
+    write_csv(out / 'drive.csv', ['t', 'speed', 'steer'],
+              np.column_stack([t, np.where(speed > 0, 2.5, 0.0), np.zeros(len(t))]))
     t_teleop = np.arange(t_fail, t_fail + 2.0, 0.05)
     write_csv(out / 'teleop.csv', ['t', 'speed', 'steer'],
               np.column_stack([t_teleop, np.full(len(t_teleop), 1.0), np.zeros(len(t_teleop))]))
@@ -60,6 +63,16 @@ def test_laps_failures_and_closure(run):
     assert r['xte_max'] < 0.1
 
 
+def test_speed_and_filter_checks(run):
+    path, csv_dir, n = run
+    r = summarize.summarize_bag(path, csv_dir, {})
+    assert r['v_top'] == pytest.approx(2.0, abs=0.15)       # real speed from the pose
+    assert r['v_vs_odom'] == pytest.approx(1.0, abs=0.05)
+    assert r['v_vs_cmd'] == pytest.approx(0.8, abs=0.05)    # the gain is off
+    assert r['pf_hz'] == pytest.approx(RATE, rel=0.05)
+    assert 0.5 < r['inlier_p05'] < 0.97
+
+
 def test_signals_suggest_inlier_thresholds(run, capsys):
     path, csv_dir, _ = run
     summarize.signals(path, [csv_dir])
@@ -70,3 +83,16 @@ def test_signals_suggest_inlier_thresholds(run, capsys):
     sep = float(re.search(r'^inlier\s+([\d.]+)', text, re.M).group(1))
     assert 0.75 < sep < 0.95
     assert os.path.exists(os.path.join(os.path.dirname(csv_dir), 'signals.png'))
+
+
+def test_two_filters_are_split():
+    # two filters on /pf/pose/odom: every other pose is 0.6 m ahead along x for a while
+    t = np.arange(0, 10, 0.02)
+    x = t.copy()
+    x[(t > 4) & (t < 6) & (np.arange(len(t)) % 2 == 1)] += 0.6
+    pose = np.zeros(len(t), dtype=[('t', float), ('x', float), ('y', float)])
+    pose['t'], pose['x'] = t, x
+    kept, doubled = summarize.two_filters(pose)
+    assert doubled
+    assert np.hypot(*np.diff([kept['x'], kept['y']], axis=1)).max() < 0.1
+    assert not summarize.two_filters(kept)[1]

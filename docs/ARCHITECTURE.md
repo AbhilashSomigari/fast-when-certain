@@ -27,8 +27,9 @@ flowchart LR
   map[/map_server/map/] --> C
   subgraph fwc_controller
     C[controller node] --> PP[pure_pursuit.PurePursuit]
-    C --> D[avoid.Driver]
+    C --> D[avoid.Driver: demos 1, 2]
     D --> GF[gap_follow.GapFollow]
+    C --> OT[overtake.Overtaker: demo 3]
   end
   C -->|/drive| car[VESC / sim]
   C -->|/controller/mode, /controller/offset| rec
@@ -43,8 +44,9 @@ flowchart LR
 | Filter node | `fwc_pf/fwc_pf/particle_filter.py` | range_libc ray casting, odometry deltas, `/initialpose` (local init) and `/clicked_point` (global init), publishes pose, stats, confidence, TF `map → pf_laser`, RViz topics. Publishes nothing before a 2D Pose Estimate. |
 | Pure pursuit | `fwc_controller/fwc_controller/pure_pursuit.py` | Path prep (clean, cut to one lap, resample, smooth, speed profile), lookahead goal, steering, confidence-aware speed and lookahead. |
 | Avoidance state machine | `fwc_controller/fwc_controller/avoid.py` (`Driver`) | Off-map points (`WallMask`), raceline corridor check, passing-side choice, moving-object tracking and prediction, TRACK / AVOID / FOLLOW modes, TTC brake. |
+| Overtaking (demo 3) | `fwc_controller/fwc_controller/overtake.py` (`Overtaker`) | Passing lanes beside the raceline, the other car tracked along the raceline (rear, sides, speed), forward-simulated pass and merge checks, TRACK / FOLLOW / PASS, the line pure pursuit follows (moved out gradually), TTC brakes (relative for the other car). Replaces `Driver` with `demo:=3` (D-019). |
 | Follow the gap | `fwc_controller/fwc_controller/gap_follow.py` | Port of the course gap-follow lab, plus a guided mode: choose among drivable steering arcs the one closest to pure pursuit's target, on the chosen side. |
-| Controller node | `fwc_controller/fwc_controller/controller_node.py` | Wires the three modules: pose → pure pursuit, scan → `Driver`, picks which command goes to `/drive`. |
+| Controller node | `fwc_controller/fwc_controller/controller_node.py` | Wires the modules: pose → pure pursuit, scan → `Driver` (or `Overtaker` with `overtake` on), picks which command goes to `/drive`. |
 | Launch | `fwc_controller/launch/experiment_launch.py` | Starts filter + controller (+ map server on the car), with `config`, `speed_scale`, `sim`, `avoid`, `replay` args. |
 | Scripts | `scripts/` | `car_setup.sh` (install + build), `record.sh`, `bag_to_csv.py` (sqlite3 reader), `replay.sh`, `monitor.py`. |
 | Analysis | `analysis/` | `summarize.py` (laps, failures, `--signals`), `plot_run.py` (one run on the map). |
@@ -57,9 +59,9 @@ flowchart LR
 | `/pf/pose/odom` | Odometry | filter → controller | Laser pose in `map` (not base_link), particle covariance, current speed |
 | `/pf/confidence` | Float32 | filter → controller | 0–1; older than `conf_timeout` counts as 0 |
 | `/pf/stats` | Float32MultiArray | filter → bag | `[inlier, spread, ess]` |
-| `/controller/mode` | Int8 | controller → bag | 0 TRACK, 1 AVOID, 2 FOLLOW |
+| `/controller/mode` | Int8 | controller → bag | 0 TRACK, 1 AVOID, 2 FOLLOW, 3 PASS |
 | `/controller/offset` | Float32 | controller → bag | Distance from the nearest raceline point (m) |
-| `/dynamic_viz` | Marker | controller → RViz | id 1 goal point, id 2 obstacle points (orange), id 3 predicted other car (magenta) |
+| `/dynamic_viz` | Marker | controller → RViz | id 1 goal point, id 2 obstacle points (orange), id 3 predicted other car (magenta), id 4 the line followed while it isn't the raceline (green, demo 3) |
 
 ## Execution flow: one control cycle
 
@@ -87,6 +89,14 @@ flowchart LR
      up `reverse_dist` and then tries again (after two tries, the other side);
    - `braking` is set when the time to collision along the current steering arc is under
      `ttc_brake`. `publish_drive` then sends speed 0 in every mode.
+5. With `demo:=3` (`overtake` on), `controller_node.overtake_callback` runs `Overtaker.step`
+   (`overtake.py`) instead:
+   - off-map objects are measured along the raceline; the one on the line ahead is the other
+     car, followed from scan to scan;
+   - the raceline, the left lane and the right lane are simulated 4 s ahead against it, which
+     gives the mode (TRACK / FOLLOW / PASS), a speed cap and the line to follow;
+   - `pose_callback` then steers with a second `PurePursuit` on that line, which moves out to
+     the lane and back gradually.
 
 ```mermaid
 stateDiagram-v2
@@ -114,7 +124,7 @@ stateDiagram-v2
   dict passed after it, so launch overrides were silently ignored. `node_params` merges
   `localize.yaml` + `experiment.yaml` + overrides into one dict. Don't go back to passing the
   yaml files directly (see `DECISIONS.md`, D-006).
-- **Keep the cores ROS-free.** `mcl.py`, `pure_pursuit.py`, `avoid.py` and `gap_follow.py` must
+- **Keep the cores ROS-free.** `mcl.py`, `pure_pursuit.py`, `avoid.py`, `overtake.py` and `gap_follow.py` must
   not import ROS. The tests depend on it.
 - **The pose is the laser pose.** `/pf/pose/odom` and the TF child frame `pf_laser` are at the
   lidar, not at `base_link`. Gap follow's arcs account for this with `gap_rear_offset`.

@@ -4,8 +4,10 @@ The three course demos, 10 laps each, in the 2D sim on the class track (not a py
 
   demo 1  path tracking: no obstacles
   demo 2  random static obstacles: --layouts random layouts of 4 cones (0.28 m) on the raceline
-  demo 3  overtaking: a slower car on the raceline that doesn't react (steady 0.5 and 0.8 m/s,
-          and 0.8 m/s swaying +-0.1 m like a joystick driver)
+  demo 3  overtaking (overtake.py, passing lanes): another car on the raceline that doesn't
+          react, at a steady 1.0 / 1.5 / 2.0 m/s, 2.0 swaying +-0.1 m, 2.0 on a line 0.2 m to
+          the left. A steady 2 m/s car needs speed_scale ~1.5 and a grip to match
+          (--car 0.1,6,6) to be caught at all.
 
 Layouts (--kinds): clean (demo 1), strips (demo 1 with wall strips the map doesn't have:
 a wall not where the map has it), straights (one cone mid-straight after each bend), chicane
@@ -13,7 +15,8 @@ a wall not where the map has it), straights (one cone mid-straight after each be
 opponent (demo 3). Walls and cones are solid (the car stops at them) unless --no-solid.
 
 Usage:
-  ~/fwc-venv/bin/python tests/demo_sim.py --speed 0.3 --laps 10 --layouts 20 [--json out.json]
+  ~/fwc-venv/bin/python tests/demo_sim.py --speed 1.0 --laps 10 --layouts 20 [--json out.json]
+      [--ideal]  (default: car-like sim, sim2d.CAR_LIKE)
       [--kinds chicane,straights] [--set max_offset=0.55]
 
 Per run: laps done, contact episodes (lap distance s, mode), stalls (standing still > 2 s after
@@ -34,9 +37,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sim2d  # noqa: E402
 
 OPPONENTS = [
-    {'speed': 0.5, 'ahead': 3.0},
-    {'speed': 0.8, 'ahead': 3.0},
-    {'speed': 0.8, 'ahead': 3.0, 'wobble': 0.1},
+    {'speed': 1.0, 'ahead': 3.0},
+    {'speed': 1.5, 'ahead': 3.0},
+    {'speed': 2.0, 'ahead': 3.0},
+    {'speed': 2.0, 'ahead': 3.0, 'wobble': 0.1},
+    {'speed': 2.0, 'ahead': 3.0, 'offset': 0.2},
 ]
 
 
@@ -95,14 +100,14 @@ def layout(kind, arg, path, track):
 
 
 def run(job):
-    kind, arg, speed, laps, solid, params = job
+    kind, arg, speed, laps, solid, params, car = job
     track = sim2d.World('track')
     _, ctl = sim2d.experiment_params()
     path, _ = sim2d.load_path('track', ctl)
     lap_len = len(path) * float(np.mean(np.hypot(*np.diff(path, axis=0).T)))
     demo = 1 if kind in ('clean', 'strips') else 3 if kind == 'opponent' else 2
-    kw = dict(laps=laps, speed_scale=speed, avoid_on=True, adaptive_speed=True, solid=solid,
-              params=dict(params))
+    kw = dict(laps=laps, speed_scale=speed, avoid_on=demo != 3, overtake_on=demo == 3,
+              adaptive_speed=True, solid=solid, params=dict(params), **dict(car))
     if kind == 'clean':
         kw['seed'] = arg
     elif kind == 'opponent':
@@ -132,6 +137,7 @@ def run(job):
         'avoid_time': round(float(dt[m != 0].sum()), 1),
         'longest_avoid': round(longest, 1),
         'back_on_line_max': round(max(returns(log), default=0.0), 2),
+        'top_speed': round(float(log['speed'].max()), 2),
     }
     if kw.get('cones'):
         out['cones_s'] = sorted(
@@ -140,24 +146,32 @@ def run(job):
     if kind == 'opponent':
         lead = log['progress'] - log['opp_progress']
         out['overtakes'] = int(lead[-1] // lap_len) + 1 if lead[-1] > 0 else 0
+        out['pass_tries'] = int(log.get('passes', 0))
+        out['min_gap'] = round(float(np.min(np.abs(lead))), 2)
     out['clean'] = out['laps'] == laps and not out['contacts'] and not out['stalls']
     return out
 
 
-OPPONENT_NAMES = ['%.1f m/s%s' % (o['speed'], ', sway %.1f m' % o['wobble'] if 'wobble' in o
-                                  else '') for o in OPPONENTS]
+OPPONENT_NAMES = ['%.1f m/s%s%s' % (o['speed'],
+                                    ', sway %.1f m' % o['wobble'] if 'wobble' in o else '',
+                                    ', line %+.1f m' % o['offset'] if 'offset' in o else '')
+                  for o in OPPONENTS]
 KINDS = {'clean': 3, 'strips': len(STRIP_INSETS), 'straights': len(STRAIGHTS),
          'chicane': len(CHICANES), 'random': None, 'opponent': len(OPPONENTS)}
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--speed', type=float, default=0.3)
+    ap.add_argument('--speed', type=float, default=1.0)
     ap.add_argument('--laps', type=int, default=10)
     ap.add_argument('--layouts', type=int, default=20, help='random cone layouts')
     ap.add_argument('--kinds', default='clean,strips,straights,chicane,random,opponent')
     ap.add_argument('--no-solid', action='store_true',
                     help='let the car drive through walls and cones (contacts only logged)')
+    ap.add_argument('--ideal', action='store_true',
+                    help='no latency, instant steering, unlimited grip (else sim2d.CAR_LIKE)')
+    ap.add_argument('--car', metavar='LATENCY,STEER_RATE,GRIP',
+                    help='car model instead of sim2d.CAR_LIKE, e.g. 0.1,6,3')
     ap.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                     help='controller parameter to change, e.g. --set max_offset=0.55')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
@@ -167,28 +181,34 @@ def main():
     for kv in a.set:
         k, v = kv.split('=', 1)
         params.append((k, yaml.safe_load(v)))
+    car = {} if a.ideal else dict(sim2d.CAR_LIKE)
+    if a.car:
+        car = dict(zip(('latency', 'steer_rate', 'grip'), map(float, a.car.split(','))))
     jobs = []
     for kind in a.kinds.split(','):
         n = KINDS[kind] if KINDS[kind] is not None else a.layouts
-        jobs += [(kind, i, a.speed, a.laps, not a.no_solid, tuple(params)) for i in range(n)]
+        jobs += [(kind, i, a.speed, a.laps, not a.no_solid, tuple(params), tuple(car.items()))
+                 for i in range(n)]
     with Pool(a.jobs) as pool:
         results = pool.map(run, jobs)
     for kind in a.kinds.split(','):
         rows = [r for r in results if r['kind'] == kind]
-        print('\n%s: %d/%d clean (speed_scale %.2f, %d laps%s)'
+        print('\n%s: %d/%d clean (speed_scale %.2f, %d laps%s%s)'
               % (kind, sum(r['clean'] for r in rows), len(rows), a.speed, a.laps,
-                 '' if not a.no_solid else ', walls not solid'))
+                 '' if not a.no_solid else ', walls not solid',
+                 ', car: %s' % (car or 'ideal')))
         for r in rows:
             extra = ''
             if 'cones_s' in r:
                 extra = ' cones at %s' % r['cones_s']
             if 'overtakes' in r:
-                extra = ' overtakes %d' % r['overtakes']
+                extra = ' overtakes %d (tries %d)' % (r['overtakes'], r['pass_tries'])
             print('  %-20s %s laps %2d  t %6.1f  contacts %-22s stalls %-12s recov %d  '
-                  'switches %3d  avoid %5.1f s (longest %4.1f)  back %.2f%s'
+                  'switches %3d  avoid %5.1f s (longest %4.1f)  back %.2f  vmax %.2f%s'
                   % (r['case'], 'OK ' if r['clean'] else 'BAD', r['laps'], r['time'],
                      r['contacts'][:3], r['stalls'][:3], r['recoveries'], r['switches'],
-                     r['avoid_time'], r['longest_avoid'], r['back_on_line_max'], extra))
+                     r['avoid_time'], r['longest_avoid'], r['back_on_line_max'],
+                     r['top_speed'], extra))
     if a.json:
         with open(a.json, 'w') as f:
             json.dump(results, f, indent=1)

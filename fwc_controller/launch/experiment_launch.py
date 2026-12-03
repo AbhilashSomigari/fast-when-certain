@@ -17,9 +17,10 @@ Args:
                overrides k of the noise configs (empty = experiment.yaml)
   avoid        true | false: follow the gap around obstacles that aren't in
                the map (empty = experiment.yaml, which has it on)
-  demo         1 | 2 | 3: the course demo. 1 and 2 turn off the search for
-               the other car (track_moving), so nothing is taken for a car
-               and FOLLOW never happens; 3 turns it on (empty = experiment.yaml)
+  demo         1 | 2 | 3: the course demo. 1 and 2: follow the gap around cones
+               (avoid on, track_moving off, so nothing is taken for a car);
+               3: overtake the other car on passing lanes (overtake.py: overtake
+               on, avoid off). Empty = experiment.yaml (avoid on, overtake off)
   replay       true = filter + map server only, for scripts/replay.sh; the
                filter's outputs move to /replay/pf/... so they don't mix with
                the /pf/... messages played back from the bag
@@ -116,7 +117,9 @@ def launch_setup(context):
                 'waypoints': waypoints,
                 **({'avoid': arg('avoid').lower() == 'true'}
                    if arg('avoid') else {}),
-                **({'track_moving': demo == '3'} if demo else {}),
+                **({'track_moving': False, 'overtake': demo == '3'}
+                   if demo else {}),
+                **({'avoid': False} if demo == '3' else {}),
             }],
         ))
 

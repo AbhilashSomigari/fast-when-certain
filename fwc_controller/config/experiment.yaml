@@ -5,11 +5,18 @@
 particle_filter:
   ros__parameters:
     # confidence: scan inlier ratio (fraction of beams within
-    # inlier_threshold of the map at the pose), mapped linearly to 0..1
-    # between conf_low and conf_high; sim defaults, set from car bags
+    # inlier_threshold of the map at the pose; beams that hit something not in
+    # the map are left out, see mcl.py), mapped linearly to 0..1 between
+    # conf_low and conf_high. Car values from the session 2 bags (Dec 2): on
+    # clean laps this ratio is p01 0.53, p05 0.58, median 0.73 (the old ratio
+    # with every beam was ~0.6, below the sim's 0.7, so confidence stayed 0 and
+    # the car never went faster than conf_min_speed). The 2D sim's perfect map
+    # gives ~0.95: tests/sim2d.py uses 0.7 / 0.95 there.
     inlier_threshold: 0.2         # m
-    conf_low: 0.7
-    conf_high: 0.95
+    inlier_ignore_short: true
+    inlier_min_beams: 0.7         # fraction: a half-blocked lidar still lowers it
+    conf_low: 0.35
+    conf_high: 0.55
     conf_alpha: 0.3               # EMA weight of each new value
     # adaptive noise (configs noise, both): dispersion x (1 + k |v|)
     noise_speed_gain: 0.5
@@ -24,11 +31,15 @@ controller:
     lookahead_speed_gain: 0.05
     wheelbase: 0.3302
     max_steering: 0.4189
-    # speed profile, multiplied by the launch arg speed_scale
-    max_speed: 5.0
-    min_speed: 1.5
-    max_lateral_accel: 5.0
-    max_decel: 5.0
+    # speed profile, multiplied by the launch arg speed_scale (Dec 2: made for
+    # speed_scale 1.0 = top 2.4 m/s; 0.85 = 2.0 m/s; the Nov profile was
+    # 5.0 / 1.5 / 5.0 / 5.0, where 0.3 = 0.45-1.5 m/s)
+    max_speed: 2.4                # m/s on the straights
+    min_speed: 0.9                # m/s floor in the tightest bends
+    max_lateral_accel: 2.5        # m/s^2: bend speed = sqrt(a / curvature)
+    max_decel: 2.5                # m/s^2: braking before a bend
+    speed_preview: 0.3            # s: the slowest speed this far ahead is used
+                                  # (latency: brake for a bend early)
     # confidence-aware speed (configs speed, both)
     conf_min_speed: 0.8           # speed at confidence 0 (m/s)
     conf_rise_rate: 0.5           # confidence may rise this much per second
@@ -40,7 +51,7 @@ controller:
     wall_margin: 0.25             # m: scan points this close to a map wall are the wall
     corridor_half_width: 0.3      # m: half width of the raceline corridor
     trigger_dist: 1.8             # m ahead along the raceline ...
-    trigger_time: 0.3             # ... + this many seconds at the current speed
+    trigger_time: 0.5             # ... + this many seconds at the current speed
     exit_behind: 0.5              # m: to go back to TRACK, the corridor from this far behind
                                   # the car to the trigger distance ahead must be clear ...
     exit_time: 0.3                # s it must stay clear
@@ -54,13 +65,17 @@ controller:
                                   # (a chicane: one cone at a time)
     max_obstacle: 0.7             # m: off-map runs longer than this are walls not where the map
                                   # has them, not obstacles (cone ~0.3, the other car ~0.6)
-    track_moving: true            # look for the other car (launch demo:=1/2 -> false, 3 -> true)
+    track_moving: false           # gap follow round the other car too (the Nov overtake);
+                                  # demo 3 now uses overtake.py instead (overtake below)
     max_avoid_time: 4.0           # s in AVOID, after which a clear narrow corridor is enough
     watch_half_width: 0.2         # m: ... that narrow corridor: either side of the raceline,
     watch_ahead: 1.5              # m  this far ahead
     min_points: 8                 # scan points that count as an obstacle
     enter_scans: 2                # scans in a row before switching to AVOID
-    avoid_max_speed: 2.0          # m/s cap while avoiding (and never above pure pursuit's speed)
+    avoid_max_speed: 1.0          # m/s cap while avoiding (and never above pure pursuit's speed):
+                                  # full speed only on a clear track
+    overtake_max_speed: 1.2       # m/s cap while the other car is in view (slower keeps the
+                                  # cars side by side for longer)
     # the other car (avoid.py): an off-map object moving faster than moving_speed
     cluster_dist: 0.3             # m between neighbouring points of one object
     moving_speed: 0.4             # m/s ...
@@ -93,6 +108,60 @@ controller:
     reverse_time: 2.0             # s at most per try
     rear_clearance: 0.1           # m: stop backing up when something is this close to the rear
     recover_hold: 1.0             # s of gap follow after backing up
+    # overtaking the other car on passing lanes (fwc_controller/overtake.py; launch demo:=3
+    # turns it on and avoid off). Pure pursuit always drives: TRACK the raceline, FOLLOW a gap
+    # behind the other car while waiting on a lane, PASS on the lane. A pass starts only when a
+    # forward simulation says it finishes without contact, and the merge after it is safe too.
+    overtake: false
+    ot_wall_margin: 0.25          # m: scan points this close to a map wall are the wall
+    ot_lane_offset: 0.55          # m: passing lanes this far beside the raceline ...
+    ot_lane_wall: 0.05            # m: ... at most this close to the walls grown by wall_margin
+                                  # (car body >= ~0.15 m from the real wall); more = safer,
+                                  # shorter lanes, fewer passes
+    ot_lane_min_radius: 1.0       # m: no inside lane through a bend tighter than this
+    ot_lane_smooth: 0.5           # m along the line the lane's offset is smoothed over
+    ot_lane_change_dist: 1.5      # m driven while the line moves out to the lane (or back)
+    ot_track_dist: 1.0            # m: the car follows a moving line this far behind (lookahead)
+    ot_cluster_dist: 0.3          # m between neighbouring points of one object
+    ot_max_size: 1.0              # m: bigger off-map objects are misplaced walls
+    ot_min_points: 5
+    ot_acquire_half_width: 0.3    # m: a new object must be this close to the raceline ...
+    ot_track_half_width: 0.9      # m: ... and is followed this far out (beside us)
+    ot_opp_ahead: 4.0             # m ahead along the line it is looked for (session 2 bag:
+                                  # further out, wall pieces off the map looked like objects)
+    ot_acquire_max_size: 0.7      # m: a new object no bigger than this (a car from behind)
+    ot_confirm_scans: 3           # scans in a row it must be seen before anything reacts
+    ot_opp_behind: 1.5            # m behind
+    ot_match_dist: 0.8            # m from its predicted place to still be the same object
+    ot_lost_time: 1.5             # s predicted once out of view (beside / behind the lidar)
+    ot_opp_length: 0.55           # m: the other car's size (only part of it is seen)
+    ot_opp_width: 0.3
+    ot_alpha: 0.5                 # smoothing of its measured distance
+    ot_speed_window: 0.6          # s: its speed = slope of its place along the line over this
+    ot_car_front: 0.15            # m from our laser to our front ...
+    ot_car_back: 0.35             # ... and to our rear
+    ot_car_width: 0.31
+    ot_follow_gain: 1.0           # FOLLOW speed = its speed + gain x (gap - wanted gap)
+    ot_gap_min: 0.4               # m: wanted gap = gap_min + gap_time x its speed ...
+    ot_gap_time: 0.3              # s
+    ot_gap_side: 0.3              # m: ... or this, once we are clear of its line in the lane
+    ot_follow_look: 5.0           # m ahead: FOLLOW waits on the lane with more room there
+    ot_horizon: 4.0               # s simulated for a pass
+    ot_merge_horizon: 2.0         # s simulated after merging back (not caught in the next bend)
+    ot_sim_dt: 0.05
+    ot_accel: 3.0                 # m/s^2 we speed up at (simulation)
+    ot_decel: 4.0                 # m/s^2 we brake at (simulation)
+    ot_margin_s: 0.3              # m kept along the line when side by side
+    ot_margin_d: 0.05             # m kept sideways between the two bodies ...
+    ot_opp_sway: 0.05             # m ... plus this much drift of the other car (when it moves)
+    ot_merge_gap: 0.2             # m between its front and our rear for a pass to be done
+    ot_decide_scans: 3            # scans in a row a pass must work before it starts
+    ot_start_slack: 0.3           # starting a pass: we move over / speed up this much slower ...
+    ot_start_extra_speed: 0.1     # m/s ... and it drives this much faster than measured
+    ot_drop_speed: 0.5            # m/s under its speed to drop back when alongside and blocked
+    ot_retry_time: 1.0            # s after giving up a pass before trying again
+    ot_exit_scans: 8              # scans the raceline must be clear to leave FOLLOW
+    ot_ttc_brake: 0.35            # s: time-to-collision brake (other car: closing speed)
     # follow the gap while avoiding (fwc_controller/gap_follow.py, gap-follow lab values)
     gap_fov_deg: 70.0
     gap_max_range: 6.0

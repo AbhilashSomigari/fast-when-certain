@@ -17,7 +17,9 @@ def test_path_is_one_closed_lap_at_even_spacing(path):
     p, speeds = path
     steps = np.hypot(*np.diff(np.vstack([p, p[:1]]), axis=0).T)
     assert steps.max() < 0.08 and steps.mean() == pytest.approx(0.05, abs=0.005)
-    assert len(speeds) == len(p) and speeds.min() >= 1.5 - 1e-9 and speeds.max() <= 5.0 + 1e-9
+    _, ctl = sim2d.experiment_params()
+    assert len(speeds) == len(p)
+    assert ctl['min_speed'] - 1e-9 <= speeds.min() and speeds.max() <= ctl['max_speed'] + 1e-9
 
 
 def test_nearest_index_follows_and_reacquires(path):
@@ -64,3 +66,18 @@ def test_goal_is_ahead_of_the_car(path):
         _, _, goal = a.step(p[i, 0], p[i, 1], heading, 2.0, None, 0.025)
         fwd, _ = pp.to_vehicle_frame(goal, p[i, 0], p[i, 1], heading)
         assert fwd > 0.5
+
+
+def test_speed_preview_brakes_early_for_a_slow_stretch(path):
+    """speed_preview: the slowest profile speed from here to speed_preview s ahead at the
+    current speed is used (the car needs that long to act)."""
+    path, _ = path
+    speeds = np.full(len(path), 2.0)
+    speeds[12:20] = 1.0                      # slow from 0.6 m ahead (5 cm spacing)
+    x, y = path[0]
+    yaw = np.arctan2(*(path[1] - path[0])[::-1])
+    plain = pp.PurePursuit(path, speeds)
+    early = pp.PurePursuit(path, speeds, speed_preview=0.3)
+    assert plain.step(x, y, yaw, 2.0, None, 0.025)[1] == pytest.approx(2.0)
+    assert early.step(x, y, yaw, 2.0, None, 0.025)[1] == pytest.approx(1.0)   # 0.6 m ahead
+    assert early.step(x, y, yaw, 0.5, None, 0.025)[1] == pytest.approx(2.0)   # 0.15 m only

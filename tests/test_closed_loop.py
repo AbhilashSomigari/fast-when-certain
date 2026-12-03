@@ -41,10 +41,11 @@ def test_baseline_laps_class_track(track):
 
 
 def test_baseline_lap_levine():
-    log = sim2d.run_laps(sim2d.World('levine'), 'levine', laps=1)
+    # speed_scale 1.0 (top 2.4 m/s): levine's corridors are longer than the 10 m lidar range,
+    # so the pose may slide along them, the more the longer the car is in them (at 0.6 of
+    # the Dec 2 profile one seed in four loses it); what steering needs is the sideways error
+    log = sim2d.run_laps(sim2d.World('levine'), 'levine', laps=1, speed_scale=1.0)
     print('\n', sim2d.summary(log))
-    # levine's corridors are longer than the 10 m lidar range, so the pose may slide along
-    # them; what steering needs is the sideways error
     assert log['laps'] == 1
     assert sideways(log).max() < 0.2
     assert log['offset'].max() < 0.3
@@ -112,3 +113,17 @@ def test_adaptive_speed_costs_nothing_when_sure(track):
         print('\n adaptive=%s' % adaptive, sim2d.summary(log), ' laps', np.round(lap_times(log), 2))
         times[adaptive] = lap_times(log)[1]          # lap 2: past the start ramp
     assert times[True] < 1.02 * times[False]
+
+
+def test_reaches_2_m_s_on_a_car_like_sim(track):
+    """The course requirement: top speed >= 2 m/s, on a sim with the real car's latency,
+    servo speed and grip (sim2d.CAR_LIKE, calibrated so the Nov 30 profile hits a wall at
+    speed_scale 1.0 as on the car): speed_scale 1.0 reaches 2 m/s on both straights, clean."""
+    log = sim2d.run_laps(track, 'track', laps=2, speed_scale=1.0, adaptive_speed=True,
+                         avoid_on=True, solid=True, **sim2d.CAR_LIKE)
+    s = log['progress'] % 20.2
+    print('\n', sim2d.summary(log))
+    assert log['laps'] == 2 and not log['contact'].any() and log['switches'] == 0
+    assert log['speed'][(s > 0.0) & (s < 4.8)].max() >= 2.0        # bottom straight
+    assert log['speed'][(s > 8.4) & (s < 14.6)].max() >= 2.0       # top straight
+    assert log['offset'].max() < 0.3 and log['clearance'].min() > 0.2

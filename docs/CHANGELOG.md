@@ -3,6 +3,18 @@
 Built from the git history. `avoid` was merged into `main` on 2026-11-30.
 
 ## [Unreleased]
+### Added (2026-12-03, demo 3 against a steady ~2 m/s car)
+- `fwc_controller/overtake.py`: passing lanes, tracking the other car along the raceline, and forward-simulated pass / merge checks (D-019). Launch `demo:=3` uses it instead of gap follow; mode 3 = PASS on `/controller/mode`; the followed line is on `/dynamic_viz` id 4.
+- `tests/test_overtake.py`; `sim2d.run_laps(overtake_on=True)`, opponent `offset`; `demo_sim.py` demo 3 cases 1.0 / 1.5 / 2.0 m/s (sway, offset line).
+### Fixed (2026-12-03, from the session 2 bags)
+- Confidence stayed 0 on the car (inlier ~0.6 < sim `conf_low` 0.7), so the car never went faster than 0.8 m/s. Car thresholds 0.35 / 0.55; the inlier ratio leaves out beams that hit something not in the map (D-018).
+- `summarize.py`: two particle filters publishing at once (demo 1 bag) are detected and warned about, instead of counting 323 pose jumps.
+### Changed (2026-12-02, top speed ≥ 2 m/s)
+- New speed profile for `speed_scale` 1.0: 2.4 m/s on the straights, 2.5 m/s² lateral, 0.9 m/s floor, 2.5 m/s² braking (was 5.0 / 5.0 / 1.5 / 5.0 at 0.3). AVOID capped at 1.0 m/s (`overtake_max_speed` 1.2 while the other car is in view), `trigger_time` 0.5 (D-017).
+### Added (2026-12-02)
+- `speed_preview`: pure pursuit uses the slowest profile speed over the next `speed_preview` s.
+- `tests/sim2d.py`: command `latency`, `steer_rate` and `grip` (understeer) options; `CAR_LIKE` model calibrated against the car sessions; `demo_sim.py` uses it by default (`--ideal`, `--car`), default `--speed` 1.0, prints top speed.
+- `analysis/summarize.py`: `v_top` (real top speed from the filter pose), `v_vs_odom`, `v_vs_cmd` (VESC speed gain check), `inlier_p05` (conf_high candidate), `pf_hz`. `scripts/monitor.py` prints the real top speed of the last second.
 ### Fixed (2026-12-01, after car session 1)
 - Backing up never started when the car was jammed against a wall with a forward command, held by the TTC brake, or stuck in TRACK (D-014).
 - A chicane (two cones on opposite sides of the line) was passed as one obstacle, which squeezed the car into a wall (D-015).

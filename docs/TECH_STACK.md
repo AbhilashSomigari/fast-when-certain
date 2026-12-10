@@ -16,7 +16,8 @@
 
 | Tool | Purpose | Config file |
 |---|---|---|
-| pytest | Unit + closed-loop tests without ROS (about 3–4 min) | `tests/conftest.py` |
+| pytest | Unit + closed-loop tests without ROS (87 tests; ~15 min alone, ~40 min next to a demo_sim run) | `tests/conftest.py` |
+| `tests/demo_sim.py` | The three demos as 3- or 10-lap sim runs in parallel (`--speed`, `--laps`, `--kinds`, `--set key=value`, `--json`) | — |
 | `tests/sim2d.py` | 2D world: map, EDT sphere-tracing ray caster, bicycle model, drifting odometry, boxes, opponent car | — |
 | `tests/fake_ros.py` | Runs both nodes and `experiment_launch.launch_setup` on a fake message bus | — |
 | flake8 / ament lint | Style (`fwc_pf/test/`) | `setup.cfg` |

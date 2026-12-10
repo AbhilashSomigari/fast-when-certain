@@ -6,7 +6,7 @@ import pytest
 import sim2d
 from sim2d import mcl
 
-START = np.array([3.09, -0.51, 0.0])   # class raceline start, facing +x
+START = np.array([-4.92, -2.21, 0.91])  # class raceline start (track re-mapped 2026-12-09)
 
 
 @pytest.fixture(scope='module')
@@ -93,7 +93,8 @@ def test_sensor_model_peaks_at_true_pose(world):
     obs = world.raycast(START[None, :], sim2d.ANGLES)[0]
     pf = make_pf(world, n=441)
     gx, gy = np.meshgrid(np.linspace(-0.5, 0.5, 21), np.linspace(-0.5, 0.5, 21))
-    pf.particles = np.column_stack([START[0] + gx.ravel(), START[1] + gy.ravel(), np.zeros(441)])
+    pf.particles = np.column_stack([START[0] + gx.ravel(), START[1] + gy.ravel(),
+                                    np.full(441, START[2])])
     pf.sensor_model(obs, sim2d.ANGLES)
     best = pf.particles[np.argmax(pf.weights)]
     assert np.hypot(*(best[:2] - START[:2])) < 0.08

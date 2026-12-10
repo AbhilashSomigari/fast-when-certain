@@ -17,10 +17,13 @@ Args:
                overrides k of the noise configs (empty = experiment.yaml)
   avoid        true | false: follow the gap around obstacles that aren't in
                the map (empty = experiment.yaml, which has it on)
-  demo         1 | 2 | 3: the course demo. 1 and 2: follow the gap around cones
-               (avoid on, track_moving off, so nothing is taken for a car);
-               3: overtake the other car on passing lanes (overtake.py: overtake
-               on, avoid off). Empty = experiment.yaml (avoid on, overtake off)
+  demo         1 | 2 | 3: the course demo (track_moving off in all three).
+               1: pure pursuit only (avoid off, overtake off);
+               2: pure pursuit + follow the gap around cones (avoid on);
+               3: pure pursuit + follow the gap + overtaking (avoid on and
+               overtake on, layered.py: passing lanes for the other car, gap
+               follow for anything that stands still).
+               Empty = experiment.yaml (avoid on, overtake off = demo 2)
   replay       true = filter + map server only, for scripts/replay.sh; the
                filter's outputs move to /replay/pf/... so they don't mix with
                the /pf/... messages played back from the bag
@@ -44,6 +47,12 @@ CONFIGS = {
     'noise': (True, False),
     'speed': (False, True),
     'both': (True, True),
+}
+# demo: what runs besides pure pursuit
+DEMOS = {
+    '1': {'avoid': False, 'overtake': False, 'track_moving': False},
+    '2': {'avoid': True, 'overtake': False, 'track_moving': False},
+    '3': {'avoid': True, 'overtake': True, 'track_moving': False},
 }
 REPLAY_TOPICS = ['/pf/pose/odom', '/pf/stats', '/pf/confidence']
 
@@ -117,9 +126,7 @@ def launch_setup(context):
                 'waypoints': waypoints,
                 **({'avoid': arg('avoid').lower() == 'true'}
                    if arg('avoid') else {}),
-                **({'track_moving': False, 'overtake': demo == '3'}
-                   if demo else {}),
-                **({'avoid': False} if demo == '3' else {}),
+                **(DEMOS[demo] if demo else {}),
             }],
         ))
 

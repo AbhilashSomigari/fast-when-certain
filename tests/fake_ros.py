@@ -149,7 +149,9 @@ class Node:
         self.timers.append((period, callback))
 
     def get_logger(self):
-        return types.SimpleNamespace(info=lambda text: LOG.append((self.name, text)))
+        def log(text, **kw):
+            LOG.append((self.name, text))
+        return types.SimpleNamespace(info=log, warn=log)
 
     def get_clock(self):
         return CLOCK

@@ -16,10 +16,12 @@ Deadline: 2026-11-30 (course). Code is on `main` (`avoid` fast-forwarded into it
 | Speed-scaled motion noise | Tested | `test_noise_does_not_lower_confidence` passes. k is not tuned on the car (default 0.5). | 2026-11-30 |
 | Confidence-aware speed + lookahead | Tested (sim) | `test_kidnap_slows_down_then_recovers`, `test_lidar_occlusion_slows_down`, `test_adaptive_speed_costs_nothing_when_sure` pass. `conf_low`/`conf_high` still at sim defaults. | 2026-11-30 |
 | Bag tools (record, bag_to_csv, summarize, plot, replay) | Tested | `tests/test_bag_to_csv.py`, `tests/test_summarize.py` pass. `bag_to_csv` sqlite path checked in the VM. | 2026-11-30 |
-| Demo 1: path tracking, 10 laps | Tested (sim) | Speed 0.3: 3 × 10 laps, 0 contacts, 0 false switches ([DEMOS.md](DEMOS.md)). Car: TODO(verify). | 2026-11-30 |
-| Demo 2: random static obstacles, 10 laps | Tested (sim), with known limits | Speed 0.3: 8/20 random 4-cone layouts clean, 13/20 finish 10 laps (was 1/12 and 2/12). Failures: cones on the line just after a tight bend (mostly the left hairpin exit, lap 16.2–19.2 m). Backing up needs reverse on the car. Car: TODO(verify). | 2026-11-30 |
-| Demo 3: overtake a slower car, return to tracking | Tested (sim), with known limits | Speed 0.3: steady 0.5 m/s car clean, 5 overtakes, back on the line. A 0.8 m/s car is not caught at this speed. Overtake test passes (xfail removed). Car: TODO(verify), with the classmate at ≲ 0.5 m/s. | 2026-11-30 |
+| Demo 1: path tracking, 10 laps (pure pursuit only, `demo:=1`) | Tested (sim) | Re-mapped track, speed 0.85, 10 laps: 3/3 clean, walls moved 0.15–0.4 m 3/3 clean, top 2.04 m/s ([DEMOS.md](DEMOS.md)). Car on the new track: TODO(verify). | 2026-12-10 |
+| Demo 2: random static obstacles, 10 laps (pure pursuit + gap follow, `demo:=2`) | Tested (sim), with known limits | Re-mapped track, 0.85, 10 laps: random 4-cone layouts 9/12 clean, straights 4/4, chicanes 5/8 (≥ 1.2 m apart: all clean). Failures: cone on the line at a loop exit (s 8.5–9.1, ~18.2). Car on the new track: TODO(verify). | 2026-12-10 |
+| Demo 3: overtake a slower car, return to tracking (layered, `demo:=3`) | Tested (sim), with known limits | Re-mapped track, 0.85, 10 laps vs a 1.0 m/s car: 8/8 variants 0 contacts, 2–4 overtakes each, 0 gap-follow takeovers. 1.5 m/s: followed, 0 contacts. No cone check on the passing lane. Car: TODO(verify). | 2026-12-10 |
+| Re-mapped class track (D-022) | Tested (sim) | New map + raceline in `fwc_pf/maps`, `waypoints`, `sim/maps`; pytest on it ([DEMOS.md](DEMOS.md)). Car confidence thresholds not re-checked on the new map: TODO(verify). | 2026-12-10 |
 | VM gym check with 2 agents (gate C) | Planned | Not recorded as done | 2026-11-30 |
 | Gym obstacle map (`sim/maps/levine_obs`) | Blocked | Needs a launch option for a second (clean) map server in sim, see `sim/README.md` | 2026-11-30 |
 | Merge `avoid` → `main` | Completed | Fast-forward to `a80ac54` | 2026-11-30 |
-| Report + video | In progress | Method, design and sim results drafted. Car result tables empty as of 2026-11-19. TODO(verify) | 2026-11-30 |
+| Report (IEEE LaTeX, `report/`) | In progress | 5-page paper builds (`tectonic main.tex`); method, sim results, Dec 2 car results. Missing: final car runs, author block, acknowledgment (`report/README.md`). | 2026-12-10 |
+| Video | Planned | Not started | 2026-12-10 |

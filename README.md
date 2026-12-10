@@ -2,7 +2,11 @@
 
 Uncertainty-aware speed control for an F1TENTH car. The particle filter reports how sure it is of the car's pose, and the car slows down only when it isn't sure. Course project, Fall 2026. Work in progress.
 
-The car also gets around obstacles that aren't in the map. When cones or a slower car block the raceline, it switches from pure pursuit to follow-the-gap, then returns to the line. Course demos (10 laps each): (1) path tracking, (2) 3–4 cones on the track, (3) overtaking a slower car.
+The car also gets around obstacles that aren't in the map. Course demos (10 laps each, top speed ≥ 2 m/s), each one adding a layer (`demo:=1|2|3`):
+
+1. path tracking: pure pursuit only;
+2. 3–4 cones on the track: pure pursuit + follow-the-gap around the cones, then back to the line;
+3. overtaking a slower car: pure pursuit + follow-the-gap + passing lanes for the other car.
 
 More: [demos](docs/DEMOS.md) · [architecture](docs/ARCHITECTURE.md) · [decisions](docs/DECISIONS.md) · [roadmap](docs/ROADMAP.md) · [changelog](docs/CHANGELOG.md) · [tech stack](docs/TECH_STACK.md) · [run log](docs/run_log.md)
 
@@ -14,9 +18,10 @@ fwc_pf/          particle filter (ROS 2 package): the f1tenth/particle_filter ma
                  and speed-scaled motion noise
   maps/          track map goes here (track.pgm + track.yaml); levine is the sim map
 fwc_controller/  pure pursuit with confidence-aware speed (from my Lab 4 node),
-                 obstacle avoidance and overtaking (avoid.py: TRACK / AVOID / FOLLOW
-                 modes; gap_follow.py: the gap-follow lab, guided towards the raceline)
-                 and the experiment launch file
+                 obstacle avoidance (avoid.py: TRACK / AVOID; gap_follow.py: the
+                 gap-follow lab, guided towards the raceline), overtaking on passing
+                 lanes (overtake.py: TRACK / FOLLOW / PASS), demo 3's stack of both
+                 (layered.py) and the experiment launch file
   config/        experiment.yaml: all tuned values
   waypoints/     raceline: track.csv (car), levine.csv (sim)
 scripts/         car_setup.sh (install + build), record.sh (record a run), monitor.py
@@ -36,7 +41,8 @@ tests/           pytest on a laptop, no ROS: a 2D simulator (sim2d.py) drives th
 
 ```bash
 python3 -m venv ~/fwc-venv && ~/fwc-venv/bin/pip install numpy scipy matplotlib pyyaml pytest
-~/fwc-venv/bin/python -m pytest tests          # 4-9 minutes; -s prints a line per run
+~/fwc-venv/bin/python -m pytest tests          # ~15 minutes; -s prints a line per run
+~/fwc-venv/bin/python tests/demo_sim.py --speed 0.85 --laps 10    # the 3 demos, 10 laps each
 ```
 
 ## Setup on the car (ROS 2 Foxy)
@@ -101,8 +107,10 @@ ros2 launch fwc_controller experiment_launch.py config:=baseline speed_scale:=0.
 
 `config` is `baseline`, `noise` (speed-scaled motion noise in the filter), `speed`
 (confidence-aware speed and lookahead) or `both`. Set the pose in RViz, then hold RB.
-Obstacle avoidance is on by default (`experiment.yaml`). Turn it off with `avoid:=false`.
-The current mode is on `/controller/mode` (0 TRACK, 1 AVOID, 2 FOLLOW) and in the launch log.
+For the course demos add `demo:=1` (pure pursuit only), `demo:=2` (+ gap follow around cones)
+or `demo:=3` (+ gap follow + overtaking); `demo` wins over `avoid:=`. Without `demo`,
+obstacle avoidance is on (`experiment.yaml`); turn it off with `avoid:=false`.
+The current mode is on `/controller/mode` (0 TRACK, 1 AVOID, 2 FOLLOW, 3 PASS) and in the launch log.
 In the sim, add `sim:=true` (levine map and raceline, `/ego_racecar/odom`).
 `particles:=1000` overrides the particle count for every config.
 

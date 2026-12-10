@@ -69,7 +69,7 @@ import math
 
 import numpy as np
 
-from fwc_controller.pure_pursuit import path_curvature
+from fwc_controller.pure_pursuit import path_curvature, steering_angle, to_vehicle_frame
 
 TRACK, AVOID, FOLLOW = 0, 1, 2
 
@@ -92,6 +92,9 @@ DEFAULTS = {
     'watch_ahead': 1.5,           # ... from exit_behind behind the car to this far ahead
     'curve_radius': 2.0,          # m: an obstacle within curve_before after a bend tighter
     'curve_before': 1.5,          # than this is passed on the outside if there is outside_room
+    'engage_dist': 1.3,           # m along the raceline: while the line to the obstacle still
+                                  # bends tighter than curve_radius and it is further than this,
+                                  # pure pursuit keeps steering (at the AVOID speed)
     'outside_room': 0.25,         # m beside the obstacle to the walls grown by wall_margin
     'min_points': 8,
     'enter_scans': 2,
@@ -234,6 +237,38 @@ def corridor_mask(points, path, index, s_from, s_to, half_width):
     s = ks[j] * spacing
     inside = (lateral <= half_width) & (s >= s_from) & (s <= s_to)
     return inside, (index + ks[j]) % n
+
+
+def laser_points(ranges, angle_min, inc):
+    """(x, y) of the valid beams in the laser frame (x forward)."""
+    r = np.asarray(ranges, dtype=float)
+    a = angle_min + np.arange(r.size) * inc
+    ok = np.isfinite(r) & (r > 0.02)
+    return r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])
+
+
+def rear_blocked(g, x, y, dist, clearance):
+    """Something in the way of backing up straight (g = gap follow params, x / y = laser-frame
+    points): behind the car's rear, within dist still to go + clearance, and within clearance
+    of the car's width. (The lidar sees +-135 degrees, so not straight behind; that is where
+    the car just came from.)"""
+    rear = g['rear_offset'] + 0.08
+    back = rear + dist + clearance
+    return bool(np.any((x < -rear) & (x > -back) & (np.abs(y) < g['car_width'] / 2.0 + clearance)))
+
+
+def beside_body(g, x, y):
+    """Something right beside the car's body (backing up with the wheels turned would swing
+    the body into it)."""
+    return bool(np.any((x <= 0.1) & (x >= -(g['rear_offset'] + 0.08))
+                       & (np.abs(y) < g['car_width'] / 2.0 + 0.1)))
+
+
+def near_body(g, x, y, near):
+    """Something within `near` of the car's body (a capsule around its centre line, from the
+    rear to just ahead of the laser)."""
+    cx = np.clip(x, -(g['rear_offset'] + 0.08), 0.1)
+    return bool(np.any(np.hypot(x - cx, y) < g['car_width'] / 2.0 + near))
 
 
 class Driver:
@@ -431,39 +466,24 @@ class Driver:
         return side, first
 
     def laser_points(self, ranges, angle_min, inc):
-        r = np.asarray(ranges, dtype=float)
-        a = angle_min + np.arange(r.size) * inc
-        ok = np.isfinite(r) & (r > 0.02)
-        return r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])
+        return laser_points(ranges, angle_min, inc)
 
     def rear_blocked(self, ranges, angle_min, inc):
-        """Something in the way of backing up straight: behind the car's rear (laser frame),
-        within the distance still to go + rear_clearance, and within rear_clearance of the
-        car's width. (The lidar sees +-135 degrees, so not straight behind; that is where the
-        car just came from.)"""
-        g = self.gap.p
-        x, y = self.laser_points(ranges, angle_min, inc)
-        rear = g['rear_offset'] + 0.08
-        back = rear + self.p['reverse_dist'] + self.p['rear_clearance']
-        return bool(np.any((x < -rear) & (x > -back)
-                           & (np.abs(y) < g['car_width'] / 2.0 + self.p['rear_clearance'])))
+        """See rear_blocked (module)."""
+        x, y = laser_points(ranges, angle_min, inc)
+        return rear_blocked(self.gap.p, x, y, self.p['reverse_dist'], self.p['rear_clearance'])
 
     def reverse_steering(self, ranges, angle_min, inc):
         """Straight back if something is right beside the car (turning would swing the body
         into it), else turning the nose towards the passing side."""
+        x, y = laser_points(ranges, angle_min, inc)
         g = self.gap.p
-        x, y = self.laser_points(ranges, angle_min, inc)
-        beside = ((x <= 0.1) & (x >= -(g['rear_offset'] + 0.08))
-                  & (np.abs(y) < g['car_width'] / 2.0 + 0.1))
-        return 0.0 if beside.any() else -self.side * 0.5 * g['max_steering']
+        return 0.0 if beside_body(g, x, y) else -self.side * 0.5 * g['max_steering']
 
     def near_body(self, ranges, angle_min, inc):
-        """Something within stuck_near of the car's body (a capsule around its centre line,
-        from the rear to just ahead of the laser)."""
-        g = self.gap.p
-        x, y = self.laser_points(ranges, angle_min, inc)
-        cx = np.clip(x, -(g['rear_offset'] + 0.08), 0.1)
-        return bool(np.any(np.hypot(x - cx, y) < g['car_width'] / 2.0 + self.p['stuck_near']))
+        """See near_body (module)."""
+        x, y = laser_points(ranges, angle_min, inc)
+        return near_body(self.gap.p, x, y, self.p['stuck_near'])
 
     def track(self, t, pose):
         """Keep the pose trail for the stuck check."""
@@ -521,10 +541,13 @@ class Driver:
         return command
 
     def step(self, t, pose, index, speed, ranges, angle_min, inc, steering=0.0, goal=None,
-             cap=None):
+             cap=None, car_beams=None):
         """One scan. pose = laser pose (x, y, yaw), index = pure pursuit's current waypoint,
         speed = current speed, steering = the last steering command, goal = pure pursuit's
-        goal point (map frame), cap = pure pursuit's speed command (the AVOID speed limit).
+        goal point (map frame), cap = pure pursuit's speed command (the AVOID speed limit),
+        car_beams = beam indices of the other car, tracked by overtake.Overtaker (demo 3,
+        layered.Layered): left out of the obstacle search and the time-to-collision brake, so
+        only the overtaker reacts to it. Gap follow still sees them while avoiding.
 
         Returns (mode, command, obstacle points): command = None in TRACK, (steering, speed)
         in AVOID, (None, speed) in FOLLOW (pure pursuit steers, at most this speed). Sets
@@ -532,7 +555,11 @@ class Driver:
         """
         p = self.p
         n = len(self.path)
-        obs = self.obstacles(ranges, angle_min, inc, pose)
+        seen = ranges
+        if car_beams is not None and len(car_beams):
+            seen = np.array(ranges, dtype=float)
+            seen[np.asarray(car_beams, dtype=int)] = np.inf
+        obs = self.obstacles(seen, angle_min, inc, pose)
         if p['track_moving']:
             static, moving, velocity = self.split_moving(t, obs)
         else:
@@ -551,7 +578,7 @@ class Driver:
         # remembered static obstacle points near the car: kept obstacle_margin away in AVOID
         self.static_near = (known[np.hypot(*(known - np.asarray(pose[:2])).T) < 2.0]
                             if len(known) else np.zeros((0, 2)))
-        self.braking = self.ttc(ranges, angle_min, inc, speed, steering) < p['ttc_brake']
+        self.braking = self.ttc(seen, angle_min, inc, speed, steering) < p['ttc_brake']
         self.touching = self.near_body(ranges, angle_min, inc)
         self.track(t, pose)
         ahead = p['trigger_dist'] + p['trigger_time'] * abs(speed)
@@ -663,9 +690,32 @@ class Driver:
                 self.reason = 'next obstacle at s=%.1f, pass on the %s' % (
                     first * self.spacing, 'left' if self.side > 0 else 'right')
         command = self.avoid_command(pose, speed, ranges, angle_min, inc, target, goal, dynamic)
+        if len(target) and goal is not None and self.around_bend(index, target, twp):
+            # the obstacle is round a bend: gap follow's side window and straight-line checks
+            # would cut the bend wide (s 8.5-9.2 on the class track: it drifted onto the outside
+            # wall); hold the line with pure pursuit until it is close
+            command = (self.pursuit_steering(pose, goal), command[1])
         if cap is not None:
             command = (command[0], min(command[1], max(float(cap), 0.0)))
         return AVOID, self.recover(t, pose, command, ranges, angle_min, inc), obs
+
+    def around_bend(self, index, target, twp):
+        """The nearest obstacle ahead is further than engage_dist along the raceline and the line
+        up to it bends tighter than curve_radius on average."""
+        n = len(self.path)
+        first = self.first_waypoint(twp, index)
+        along = (first - index) % n
+        if along > n // 2 or along * self.spacing <= self.p['engage_dist']:
+            return False
+        bend = float(np.abs(self.curvature[(index + np.arange(along)) % n]).mean())
+        return bend > 1.0 / self.p['curve_radius']
+
+    def pursuit_steering(self, pose, goal):
+        """Pure pursuit's own steering towards its goal point (pure_pursuit.steering_angle, from
+        the laser pose, as in TRACK)."""
+        g = self.gap.p
+        local_x, local_y = to_vehicle_frame(goal, pose[0], pose[1], pose[2])
+        return float(steering_angle(local_x, local_y, g['wheelbase'], g['max_steering']))
 
     def narrow_clear(self, index, still, dynamic):
         """Nothing on the raceline itself (watch_half_width) from exit_behind behind the car to

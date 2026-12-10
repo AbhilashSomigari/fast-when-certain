@@ -157,3 +157,59 @@
   - At the start/finish line the other car's position wrapped, so its speed read 0 (fixed by unwrapping).
 - **Trade-offs:** The track is the limit. Lanes wide enough for two cars side by side exist on ~7 m each side (left: bottom and top straight; right: outside of the right-hand bend), and there is none round the hairpin. Against a steady 2 m/s car, a pass fits only if it starts at s ≈ 6–9 and our straights do ≥ 3.6 m/s (speed_scale 1.5, which needs ~5.5 m/s² of grip). Otherwise the car follows it, without contact.
 - **Status:** Accepted
+
+## D-020: Passing lanes drive their own speed profile (2026-12-03)
+- **Problem:** The track's right-hand end has ~2 m of unused room outside the raceline (it turns at x ≈ 8.8 m, the end wall is at ≈ 10.8 m). The passing lanes were never allowed to be faster than the raceline at the same waypoint, so the outside lane round that bend (0.55 m out, a gentler curve) was always slower than the other car on the raceline.
+- **Checked first (offline, s 3.5–10, the bend and its straights):** a wider outside lane is *slower*. The extra room is only ~1.5 m long around the apex, so a lane out to 1.0–1.1 m adds more distance than it gains in speed (scale 1.5: 2.50 s at 0.55 m, 2.69–2.73 s at 1.0–1.1 m; the other car at 2 m/s takes 3.25 s). What held the lane back was the cap: 2.87 s capped vs 2.50 s on its own profile.
+- **Decision:** `ot_lane_own_speed: true` (default): each lane's speeds come from its own curvature with the same lateral-acceleration budget as the raceline, capped only at the raceline's top speed. `lane_offset` stays 0.55. `false` brings back the old cap.
+- **Results (car-like sim, 3 laps, DEMOS.md):** 0 contacts in all 15 runs. New passes: the steady 2.0 m/s car at scale 1.5 (round the right-hand end, s 2.3 → 11.2), 1.5 m/s at scale 1.25, a second pass of 1.0 m/s at scale 1.0.
+- **Trade-offs:** The outside lane uses the same grip as the raceline profile, not more, but it is now the fastest way round that bend, so a wrong lane curvature (a noisy raceline) shows up as speed there. If the car slides on the outside lane, set `ot_lane_own_speed: false`.
+- **Status:** Accepted
+
+## D-021: FOLLOW keeps its side, lane speeds only once out, back-up in the overtaker (2026-12-08)
+- **Problem:** A grid of passes against a steady 2 m/s car (12 starts × 5 laps per scale, car-like sim) showed wall touches while following it on a lane at scale ≥ 1.25 (s ≈ 8, 10.3, 14.9 on the old track). FOLLOW had no back-up, so a car pinned on a wall stayed there. Causes found: FOLLOW switched lanes by "most room ahead" even when the car was already out on the other lane (a sweep across the track at speed), the lane's own (faster) speeds were used while the line was still moving out, and at 3 m/s the 1.5 m lane change overshot the lane.
+- **Decision:**
+  - `follow_side`: out on one side by `follow_switch_d` (0.15 m) or more, FOLLOW waits on that side, and a pass only starts on that side.
+  - `line_speeds`: the lane's own speeds count only where the followed line has reached the lane and stays out; moving out or back, no faster than the raceline (the forward simulation does the same).
+  - `lane_change_time` 0.8 s (`ot_lane_change_time`): the lane change takes at least this long, so it is flatter at speed.
+  - Stuck back-up in `Overtaker` (`reverse`, then `recover_speed` 1.0 m/s for `recover_hold`), with avoid's `stuck_*` / `reverse_*` keys (`overtake.SHARED`). avoid.py's scan helpers moved to module level, so both can use them.
+- **Results (old track, 2 m/s car, 12 starts × 5 laps):** passes at scale 0.85–1.25 0/12, 1.35 1/12, 1.5 9/12; no wall touches anywhere (6 runs before). At 0.85 the faster sim car (which never reacts) runs into our back in 12/12 runs, at 1.0 in 1/12. Slower cars: 1.0 m/s passed 2–3 times at scale 0.85 / 1.0 / 1.15.
+- **Trade-offs:** Fewer pass attempts (one side only once out), slightly slower lane changes at speed.
+- **Status:** Accepted (in demo 3 the overtaker's own back-up is now turned off, because avoid.Driver backs up instead: D-023)
+
+## D-022: The re-mapped class track replaces the old map and raceline (2026-12-09)
+- **Problem:** The class track was changed slightly and mapped again. All code, tests and results used the old map (`fwc_pf/maps/track.*`, origin (−1.55, −1.96)) and raceline (`waypoints/track.csv`, start (3.09, −0.51), heading ≈ 0).
+- **Decision:** The new map and raceline replace the old files under the same names (`track.pgm/yaml`, `track.csv`), so the launch file, `localize.yaml`, `sim2d` and the tests load them unchanged. The gym copy in `sim/maps/` was regenerated, and its spawn moved. The old files stay in git history.
+- **The new track** (raceline through `prepare_path`, map at 5 cm):
+  - the same counter-clockwise loop, rotated in the map frame: origin (−9.18, −5.18), raceline start (−4.92, −2.21) heading 0.91 rad (52°);
+  - lap 19.5 m (old 20.2), tightest bend R 0.81 m;
+  - narrowest point 1.55 m (old 1.35); the raceline stays ≥ 0.60 m from the walls (old 0.50);
+  - straights s 0–5.5 and 8.5–14.5; loops s 5.9–8.3 and 15.6–18.3;
+  - passing lanes wide enough for two cars: left s 2.5–5.0 and 9.1–14.8; right s 15.5 → 3.1 (across the start) and 5.7–7.6. Before, the right lane ran s 2.2–12.1 round the right-hand end; now the outside of the end loop before the start is where a lane is faster than the raceline.
+- **Changed with it:** test placements that assumed the old geometry (`test_mcl` START and particle heading, the strip / post / pinned-at-a-wall tests in `test_avoid`, the lane-speed and pass-check places in `test_overtake`, `demo_sim` STRIP_PLACES and STRIP_INSETS). The other s-based layouts (cones at s 1.5 / 2.5 / 10.5 / 11.5) still fall on straights.
+- **Not re-checked:** the car's confidence thresholds (`conf_low` 0.35 / `conf_high` 0.55) were taken from bags on the old map; check the inlier ratio with `monitor.py` on the first laps.
+- **Status:** Accepted
+
+## D-023: Demo stacks, and a layered demo 3 (2026-12-09)
+- **Problem:** The demos were redefined: demo 1 = pure pursuit only, demo 2 = pure pursuit + gap follow, demo 3 = pure pursuit + gap follow + overtaking. Until now `demo:=1` still had gap follow on, and `demo:=3` turned gap follow off.
+- **Decision:** `demo:=1` → avoid off, overtake off; `demo:=2` → avoid on; `demo:=3` → both on, arbitrated by `fwc_controller/layered.py` (`Layered`), which the controller node and `sim2d` both use:
+  - each scan the overtaker runs first and finds the other car; its beams (± 2) are left out of gap follow's obstacle search, trigger and TTC (`Driver.step(car_beams=)`), but gap follow's arcs still see them;
+  - gap follow in AVOID (a cone, a still object, or stuck → back-up) wins; otherwise the overtaker's mode, line and speed cap, with pure pursuit steering;
+  - an object never seen faster than `ot_static_speed` 0.3 m/s is handed to gap follow, and the overtaker ignores that spot (`ot_static_radius` 0.5 m) afterwards;
+  - only gap follow backs up when stuck (the overtaker's back-up is off inside `Layered`).
+- **Alternatives:** gap follow overtaking the car itself (the Nov approach; it touched the car once confidence no longer slowed it, D-019); overtaker only, with gap follow just for being stuck (no cone handling in demo 3).
+- **Limit:** a pass doesn't check for cones on the lane. Demo 3 has only the other car on the track, so this doesn't come up.
+- **Status:** Accepted
+
+## D-024: FOLLOW may cross behind the other car (2026-12-09)
+- **Problem:** On the re-mapped track the passing lanes swap sides (left on the straights, right round the end loops). With D-021's "stay on your side once out", a car following on the right of a 1.0 m/s car never reached a lane where a pass fits, so it never passed.
+- **Decision:** `follow_side` measures each side's room against the other car's real edges and counts a side only with ≥ `ot_pass_room_length` 1.5 m of lane free past it. Out on a side, FOLLOW still crosses to the other side if its own side doesn't fit and the other does, and either it follows slowly (≤ `ot_follow_cross_speed` 1.5 m/s) or the car itself is in the way. Near the line a side changes only if the other is roomier by `ot_follow_hysteresis` 0.02 m.
+- **Result:** sim, 1.0 m/s car: every start / sway / offset variant passed (before: the 0.2 m right-offset car was never passed). 1.5 / 2.0 m/s: no contact.
+- **Status:** Accepted
+
+## D-025: Gap follow waits for an obstacle round a bend (2026-12-09)
+- **Problem:** On the new track a cone at the exit of the first loop (s 8.5–9.2) always failed. AVOID started inside the loop, ~2.3 m before the cone, and gap follow's straight-line side windows steered only +0.2 rad where the loop needs ~0.3: the car drifted to the outside wall, stopped, backed up and hit it.
+- **Decision:** While the raceline to the nearest obstacle ahead is further than `engage_dist` (1.3 m) and bends tighter than `curve_radius` on average, AVOID keeps pure pursuit's steering (at the AVOID speed); gap follow steers from there on.
+- **Alternatives:** a larger `outside_room` / smaller `obstacle_margin` (no better); `engage_dist` 1.0 (s 9.2 still failed) or 1.6 (broke s 17.9).
+- **Result:** a single cone at s 9.2 now passes; s 8.5–9.1 still fail (the loop exit has too little room to swing out to either side). 10 laps at 0.85: random 4-cone layouts 9/12 (failures: cones at s 8.7 / 8.8, and s 18.2), straights 4/4, chicanes 5/8 (all chicanes with cones ≥ 1.2 m apart clean), DEMOS.md.
+- **Status:** Accepted, known limit at s 8.5–9.1

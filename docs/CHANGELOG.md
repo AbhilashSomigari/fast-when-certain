@@ -3,6 +3,20 @@
 Built from the git history. `avoid` was merged into `main` on 2026-11-30.
 
 ## [Unreleased]
+### Added (2026-12-10, report)
+- `report/`: the project report in IEEE conference format (`main.tex`, `refs.bib`). `make_figures.py` makes the figures from the sim and the bags; `bagread.py` reads the car's bags without ROS.
+### Changed (2026-12-09, re-mapped track and the demo stacks)
+- The class track was changed and mapped again: `fwc_pf/maps/track.*`, `waypoints/track.csv` and the gym copy `sim/maps/track.*` now hold the new map and raceline (start (−4.92, −2.21), lap 19.5 m); test placements moved to match (D-022).
+- `demo:=1` is now pure pursuit only (avoid off), `demo:=2` pure pursuit + gap follow, `demo:=3` pure pursuit + gap follow + overtaking (both on) (D-023).
+- FOLLOW may cross behind the other car to the side with a passing lane ahead when following slowly (`ot_follow_cross_speed` 1.5 m/s), or when the car itself blocks its side; it keeps its lane unless the other is roomier by `ot_follow_hysteresis` (D-024).
+- Gap follow waits for an obstacle round a bend: pure pursuit steers (at the AVOID speed) until it is within `engage_dist` 1.3 m (D-025).
+### Added (2026-12-09)
+- `fwc_controller/layered.py` (`Layered`): demo 3's stack, used by the controller node and `sim2d`. The other car's beams are left out of gap follow's obstacle search (`Driver.step(car_beams=)`); still objects are handed off from the overtaker to gap follow (`hand_off`, `ot_static_speed`, `ot_static_radius`) (D-023).
+- Tests: hand-off, layered pass of a 1 m/s car, a cone in demo 3, FOLLOW crossing, demo 1 = no avoid in the node, demo table in the launch file. `demo_sim.py`: demo 1 without avoid, 1.0 m/s opponents (start 2–14 m ahead, sway, ±0.2 m line), `opponent_cone`, AVOID-episode count.
+### Changed (2026-12-08, FOLLOW fixes)
+- FOLLOW keeps its side once out on a lane, lane speeds only once out, `ot_lane_change_time` 0.8 s, stuck back-up in the overtaker (D-021).
+### Changed (2026-12-03, passing round the right-hand end)
+- Passing lanes drive their own speed profile (`ot_lane_own_speed`, default true) instead of being capped at the raceline's speed, so the outside lane round the right-hand end is faster than the raceline. In the sim this gave the first pass of a steady 2 m/s car on the raceline (scale 1.5), no contacts (D-020).
 ### Added (2026-12-03, demo 3 against a steady ~2 m/s car)
 - `fwc_controller/overtake.py`: passing lanes, tracking the other car along the raceline, and forward-simulated pass / merge checks (D-019). Launch `demo:=3` uses it instead of gap follow; mode 3 = PASS on `/controller/mode`; the followed line is on `/dynamic_viz` id 4.
 - `tests/test_overtake.py`; `sim2d.run_laps(overtake_on=True)`, opponent `offset`; `demo_sim.py` demo 3 cases 1.0 / 1.5 / 2.0 m/s (sway, offset line).

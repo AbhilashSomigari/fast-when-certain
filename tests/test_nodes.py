@@ -69,14 +69,16 @@ def test_configs_switch_noise_and_speed():
         'noise_speed_gain'] == 0.0
 
 
-def test_demo_arg_switches_the_other_car_search():
-    assert launch()['controller'][0]['track_moving'] is False       # experiment.yaml
-    assert launch()['controller'][0]['overtake'] is False
-    for demo in ('1', '2'):
+def test_demo_arg_picks_the_stack():
+    c = launch()['controller'][0]                   # experiment.yaml: demo 2's stack
+    assert c['avoid'] is True and c['overtake'] is False and c['track_moving'] is False
+    stacks = {'1': (False, False),                  # pure pursuit only
+              '2': (True, False),                   # + gap follow
+              '3': (True, True)}                    # + gap follow + overtaking
+    for demo, (avoid_on, overtake_on) in stacks.items():
         c = launch(demo=demo)['controller'][0]
-        assert c['track_moving'] is False and c['overtake'] is False and c['avoid'] is True
-    c = launch(demo='3')['controller'][0]          # passing lanes instead of gap follow
-    assert c['overtake'] is True and c['avoid'] is False and c['track_moving'] is False
+        assert (c['avoid'], c['overtake'], c['track_moving']) == (avoid_on, overtake_on, False)
+    assert launch(demo='1', avoid='true')['controller'][0]['avoid'] is False   # demo wins
     with pytest.raises(RuntimeError):
         launch(demo='4')
 
@@ -172,14 +174,23 @@ def test_avoid_off_publishes_no_mode():
     assert '/drive' in fake_ros.BUS.log
 
 
-def test_demo3_passes_a_parked_car_on_a_lane_and_comes_back():
+def test_demo1_is_pure_pursuit_only():
+    car, _, ctl_node = drive({'config': 'both', 'demo': '1'}, 3.0)
+    assert ctl_node.driver is None and ctl_node.overtaker is None
+    assert '/controller/mode' not in fake_ros.BUS.log
+    assert ctl_node.pursuit.index * 0.05 > 2.0
+
+
+def test_demo3_leaves_a_parked_car_to_gap_follow_and_comes_back():
     path = sim2d.load_path('track', sim2d.experiment_params()[1])[0]
     heading = np.arctan2(*(path[71] - path[69])[::-1])
     parked = (path[70, 0], path[70, 1], heading, 0.5, 0.3)   # a car 3.5 m along the line
     car, _, ctl_node = drive({'config': 'both', 'demo': '3'}, 8.0, boxes=[parked])
     modes = [m.data for m in fake_ros.BUS.log['/controller/mode']]
-    assert ctl_node.overtaker is not None and ctl_node.driver is None
-    assert 3 in modes and modes[-1] == 0                      # PASS, then back to TRACK
+    assert ctl_node.layered is not None
+    assert ctl_node.overtaker.statics                         # handed off: it stands still
+    assert 1 in modes and 3 not in modes and modes[-1] == 0   # AVOID, then back to TRACK
     assert ctl_node.pursuit.index * 0.05 > 5.0                # got past it
     assert fake_ros.BUS.log['/controller/offset'][-1].data < 0.3
-    assert any('PASS' in text for _, text in fake_ros.LOG)
+    assert not sim2d.inside(sim2d.outline(sim2d.car_rect(car)), parked).any()
+    assert any('Demo 3 stack' in text for _, text in fake_ros.LOG)

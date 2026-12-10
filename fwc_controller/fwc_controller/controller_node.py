@@ -19,12 +19,17 @@ raceline ahead (the map comes from /map_server/map, like the filter's):
                 when stuck against something in TRACK)
   mode FOLLOW - pure pursuit steers, at most the speed that keeps the gap to
                 the other car (on every pose)
-With overtake on (demo 3, overtake.Overtaker, instead of avoid), pure pursuit
-always drives; every /scan picks the line it follows and a speed cap:
+With overtake on (overtake.Overtaker), pure pursuit drives; every /scan picks
+the line it follows and a speed cap:
   mode TRACK  - the raceline
   mode FOLLOW - a gap behind the other car, waiting on a passing lane
   mode PASS   - a passing lane beside the raceline, at its profile speed
-The line moves out to a lane (and back) gradually, never as a step.
+The line moves out to a lane (and back) gradually, never as a step. Pinned
+on a wall (stuck), it backs up as in avoid (same stuck_* / reverse_* keys).
+With both on (demo 3, layered.Layered): the overtaker handles the other car,
+gap follow (AVOID) everything else that isn't in the map, and the stuck
+back-up; the other car's beams are left out of gap follow's obstacle search.
+The demos (launch demo:=): 1 pure pursuit only, 2 + avoid, 3 + avoid + overtake.
 In every mode the speed is 0 while the time-to-collision brake is on. Each mode
 change is logged with its reason (obstacle size and place, side, stuck, ...).
 Published: /controller/mode (Int8, 0 TRACK / 1 AVOID / 2 FOLLOW / 3 PASS),
@@ -50,6 +55,7 @@ from visualization_msgs.msg import Marker
 
 from fwc_controller import avoid
 from fwc_controller import gap_follow
+from fwc_controller import layered
 from fwc_controller import overtake
 from fwc_controller import pure_pursuit as pp
 
@@ -85,7 +91,8 @@ PARAMS = {
     'overtake': False,
 }
 PARAMS.update(avoid.DEFAULTS)
-PARAMS.update({'ot_' + k: v for k, v in overtake.DEFAULTS.items()})
+PARAMS.update({'ot_' + k: v for k, v in overtake.DEFAULTS.items()
+               if k not in overtake.SHARED})
 PARAMS.update({'gap_' + k: v for k, v in gap_follow.DEFAULTS.items()})
 
 
@@ -142,7 +149,15 @@ class Controller(Node):
                 Float32, p['confidence_topic'], self.confidence_callback, 10)
         self.driver = None
         self.overtaker = None
+        self.layered = None
         self.braking = False
+        if p['avoid']:
+            avoid_params, gap_params = avoid.split_params(p)
+            self.driver = avoid.Driver(path,
+                                       self.load_wall_mask(p['wall_margin']),
+                                       gap_follow.GapFollow(**gap_params),
+                                       **avoid_params)
+            self.get_logger().info('Obstacle avoidance on (follow the gap)')
         if p['overtake']:
             _, gap_params = avoid.split_params(p)
             self.overtaker = overtake.Overtaker(
@@ -159,22 +174,20 @@ class Controller(Node):
                 p['speed_scale'], p['search_window'], p['adaptive_speed'],
                 p['conf_min_speed'], p['conf_rise_rate'],
                 p['lookahead_conf_gain'], p['speed_preview'])
-            self.get_logger().info('Overtaking on (passing lanes, demo 3)')
-        elif p['avoid']:
-            avoid_params, gap_params = avoid.split_params(p)
-            self.driver = avoid.Driver(path,
-                                       self.load_wall_mask(p['wall_margin']),
-                                       gap_follow.GapFollow(**gap_params),
-                                       **avoid_params)
-            self.get_logger().info('Obstacle avoidance on (follow the gap)')
+            self.get_logger().info('Overtaking on (passing lanes)')
+        if self.driver is not None and self.overtaker is not None:
+            self.layered = layered.Layered(self.driver, self.overtaker)
+            self.get_logger().info(
+                'Demo 3 stack: gap follow for still objects, passing lanes '
+                'for the other car')
         if self.driver is not None or self.overtaker is not None:
             self.pub_mode = self.create_publisher(Int8, '/controller/mode', 10)
             self.pub_offset = self.create_publisher(
                 Float32, '/controller/offset', 10)
-            self.create_subscription(
-                LaserScan, p['scan_topic'],
-                self.overtake_callback if self.overtaker is not None
-                else self.scan_callback, 10)
+            callback = (self.layered_callback if self.layered is not None
+                        else self.overtake_callback if self.overtaker is not None
+                        else self.scan_callback)
+            self.create_subscription(LaserScan, p['scan_topic'], callback, 10)
 
         self.path_marker = self.make_marker(0, 0.1, (0.0, 0.0, 1.0))
         self.path_marker.points = [
@@ -236,6 +249,8 @@ class Controller(Node):
                     self.fresh_confidence(now), dt)
             if self.overtaker.cap is not None:
                 speed = min(speed, self.overtaker.cap)
+            if self.overtaker.reverse is not None:      # stuck: backing up
+                angle, speed = self.overtaker.reverse
         elif self.mode == avoid.FOLLOW and self.driver.follow_speed is not None:
             speed = min(speed, self.driver.follow_speed)
         if self.mode != avoid.AVOID:
@@ -315,6 +330,45 @@ class Controller(Node):
         if ot.target is not None:
             marker.points = [Point(x=float(x), y=float(y), z=0.0)
                              for x, y in ot.target[0][::4]]
+        self.pub_dynamic_viz.publish(marker)
+
+    def layered_callback(self, msg):
+        if self.pose is None:          # not localized yet: nothing drives
+            return
+        now = self.get_clock().now()
+        start = time.perf_counter()
+        stack = self.layered
+        mode, command, points = stack.step(
+            now.nanoseconds * 1e-9, self.pose, self.pursuit.index, self.speed,
+            msg.ranges, msg.angle_min, msg.angle_increment, self.steering,
+            self.goal, self.track_speed)
+        took = time.perf_counter() - start
+        if took > 0.025:
+            self.get_logger().warn('demo 3 step took %.0f ms' % (took * 1e3),
+                                   throttle_duration_sec=2.0)
+        if mode != self.mode or stack.reason != self.last_reason:
+            self.get_logger().info('%s%s: %s' % (
+                '' if mode == self.mode else MODES[self.mode] + ' -> ',
+                MODES[mode], stack.reason))
+            self.last_reason = stack.reason
+        self.mode = mode
+        self.braking = stack.braking
+        self.pub_mode.publish(Int8(data=int(mode)))
+        if mode == avoid.AVOID:
+            self.publish_drive(command[0], command[1], now)
+        elif self.braking:
+            self.publish_drive(self.steering, 0.0, now)
+        ot = self.overtaker
+        self.publish_points(2, 0.05, (1.0, 0.5, 0.0), points[::4], now)
+        self.publish_points(3, 0.08, (1.0, 0.0, 1.0), ot.predicted, now)
+        self.publish_points(4, 0.04, (0.0, 0.8, 0.0),
+                            ot.target[0][::4] if ot.target is not None else [],
+                            now)
+
+    def publish_points(self, marker_id, scale, rgb, points, now):
+        marker = self.make_marker(marker_id, scale, rgb)
+        marker.header.stamp = now.to_msg()
+        marker.points = [Point(x=float(x), y=float(y), z=0.0) for x, y in points]
         self.pub_dynamic_viz.publish(marker)
 
     def publish_drive(self, steering, speed, now):

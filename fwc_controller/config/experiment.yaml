@@ -45,6 +45,9 @@ controller:
     conf_rise_rate: 0.5           # confidence may rise this much per second
     conf_timeout: 0.5             # older confidence counts as 0 (s)
     lookahead_conf_gain: 0.3      # extra lookahead at confidence 0 (m)
+    # The course demos (launch demo:=, D-023): 1 = pure pursuit only (avoid and overtake
+    # off), 2 = + gap follow round cones (avoid on), 3 = + gap follow + overtaking (avoid and
+    # overtake on, layered.py). Without demo:= the values below hold (= demo 2).
     # obstacle avoidance (fwc_controller/avoid.py): TRACK = pure pursuit,
     # AVOID = follow the gap while something off the map blocks the raceline
     avoid: true
@@ -60,13 +63,16 @@ controller:
     curve_before: 1.5             # m  pass on the outside if it has outside_room
     outside_room: 0.25            # m beside the obstacle, to the walls grown by wall_margin
                                   # (the inside would need a tighter turn than the car can make)
+    engage_dist: 1.3              # m: an obstacle round a bend (the line to it bends tighter than
+                                  # curve_radius) - pure pursuit keeps steering until it is this
+                                  # close, then gap follow (it cut such bends wide, Dec 9)
     new_obstacle: 0.4             # m: the nearest obstacle ahead starting this much further along
                                   # than the one the side was chosen for gets its own side
                                   # (a chicane: one cone at a time)
     max_obstacle: 0.7             # m: off-map runs longer than this are walls not where the map
                                   # has them, not obstacles (cone ~0.3, the other car ~0.6)
     track_moving: false           # gap follow round the other car too (the Nov overtake);
-                                  # demo 3 now uses overtake.py instead (overtake below)
+                                  # no demo uses it: demo 3 has overtake.py for the car
     max_avoid_time: 4.0           # s in AVOID, after which a clear narrow corridor is enough
     watch_half_width: 0.2         # m: ... that narrow corridor: either side of the raceline,
     watch_ahead: 1.5              # m  this far ahead
@@ -109,9 +115,10 @@ controller:
     rear_clearance: 0.1           # m: stop backing up when something is this close to the rear
     recover_hold: 1.0             # s of gap follow after backing up
     # overtaking the other car on passing lanes (fwc_controller/overtake.py; launch demo:=3
-    # turns it on and avoid off). Pure pursuit always drives: TRACK the raceline, FOLLOW a gap
-    # behind the other car while waiting on a lane, PASS on the lane. A pass starts only when a
-    # forward simulation says it finishes without contact, and the merge after it is safe too.
+    # turns it on, with avoid on too: layered.py). Pure pursuit drives: TRACK the raceline,
+    # FOLLOW a gap behind the other car while waiting on a lane, PASS on the lane. A pass starts
+    # only when a forward simulation says it finishes without contact, and the merge after it is
+    # safe too. Anything that stands still is left to gap follow (ot_static_speed).
     overtake: false
     ot_wall_margin: 0.25          # m: scan points this close to a map wall are the wall
     ot_lane_offset: 0.55          # m: passing lanes this far beside the raceline ...
@@ -120,7 +127,10 @@ controller:
                                   # shorter lanes, fewer passes
     ot_lane_min_radius: 1.0       # m: no inside lane through a bend tighter than this
     ot_lane_smooth: 0.5           # m along the line the lane's offset is smoothed over
-    ot_lane_change_dist: 1.5      # m driven while the line moves out to the lane (or back)
+    ot_lane_own_speed: true       # lanes drive their own profile (faster on a bend's outside)
+    ot_lane_change_dist: 1.5      # m driven while the line moves out to the lane (or back) ...
+    ot_lane_change_time: 0.8      # s: ... at least this long (above ~1.9 m/s a flatter move:
+                                  # at 3 m/s it overshot the lane into the wall; 0 = off)
     ot_track_dist: 1.0            # m: the car follows a moving line this far behind (lookahead)
     ot_cluster_dist: 0.3          # m between neighbouring points of one object
     ot_max_size: 1.0              # m: bigger off-map objects are misplaced walls
@@ -161,6 +171,13 @@ controller:
     ot_drop_speed: 0.5            # m/s under its speed to drop back when alongside and blocked
     ot_retry_time: 1.0            # s after giving up a pass before trying again
     ot_exit_scans: 8              # scans the raceline must be clear to leave FOLLOW
+    ot_follow_cross_speed: 1.5    # m/s: following this slowly, FOLLOW may cross behind the car to
+                                  # the side with a lane ahead (the new track's lanes swap sides)
+    ot_pass_room_length: 1.5      # m of lane with room past the car that count as room
+    ot_follow_hysteresis: 0.02    # m: the other lane must be this much roomier to change to it
+    ot_static_speed: 0.3          # m/s: an object ahead never seen this fast is a cone: gap
+                                  # follow's (demo 3 only)
+    ot_static_radius: 0.5         # m: objects this close to one handed off aren't taken again
     ot_ttc_brake: 0.35            # s: time-to-collision brake (other car: closing speed)
     # follow the gap while avoiding (fwc_controller/gap_follow.py, gap-follow lab values)
     gap_fov_deg: 70.0

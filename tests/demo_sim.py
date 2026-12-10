@@ -2,12 +2,13 @@
 """
 The three course demos, 10 laps each, in the 2D sim on the class track (not a pytest file).
 
-  demo 1  path tracking: no obstacles
-  demo 2  random static obstacles: --layouts random layouts of 4 cones (0.28 m) on the raceline
-  demo 3  overtaking (overtake.py, passing lanes): another car on the raceline that doesn't
-          react, at a steady 1.0 / 1.5 / 2.0 m/s, 2.0 swaying +-0.1 m, 2.0 on a line 0.2 m to
-          the left. A steady 2 m/s car needs speed_scale ~1.5 and a grip to match
-          (--car 0.1,6,6) to be caught at all.
+  demo 1  path tracking, pure pursuit only (no avoid, no overtake): no obstacles
+  demo 2  pure pursuit + gap follow (avoid): --layouts random layouts of 4 cones (0.28 m) on
+          the raceline
+  demo 3  pure pursuit + gap follow + overtaking (layered.py): another car on the raceline that
+          doesn't react, at a steady ~1.0 m/s (the classmate's speed: started 2-14 m ahead,
+          swaying +-0.1 m, on a line 0.2 m to either side), and 1.5 / 2.0 m/s (no contact is
+          what counts there). opponent_cone: the 1.0 m/s car plus one cone (information only).
 
 Layouts (--kinds): clean (demo 1), strips (demo 1 with wall strips the map doesn't have:
 a wall not where the map has it), straights (one cone mid-straight after each bend), chicane
@@ -38,11 +39,19 @@ import sim2d  # noqa: E402
 
 OPPONENTS = [
     {'speed': 1.0, 'ahead': 3.0},
+    {'speed': 1.0, 'ahead': 2.0},
+    {'speed': 1.0, 'ahead': 6.0},
+    {'speed': 1.0, 'ahead': 10.0},
+    {'speed': 1.0, 'ahead': 14.0},
+    {'speed': 1.0, 'ahead': 3.0, 'wobble': 0.1},
+    {'speed': 1.0, 'ahead': 3.0, 'offset': 0.2},
+    {'speed': 1.0, 'ahead': 3.0, 'offset': -0.2},
     {'speed': 1.5, 'ahead': 3.0},
     {'speed': 2.0, 'ahead': 3.0},
-    {'speed': 2.0, 'ahead': 3.0, 'wobble': 0.1},
-    {'speed': 2.0, 'ahead': 3.0, 'offset': 0.2},
 ]
+# opponent_cone: the 1.0 m/s car and one cone beside the raceline (s, lateral): the sim's other
+# car drives the raceline and doesn't avoid cones, so a cone on the line would be inside it
+OPPONENT_CONES = [(11.0, 0.45), (1.5, -0.45)]
 
 
 def episodes(flags):
@@ -77,8 +86,8 @@ def stalls(log, still=2.0):
 # demo 2 layouts besides random cones (lap distance s along the raceline, m)
 STRAIGHTS = [(1.5, 0.0), (2.5, 0.0), (2.5, 0.15), (2.5, -0.15)]     # (s on bottom, lateral)
 CHICANES = [(g, f) for g in (0.8, 1.0, 1.2, 1.6) for f in (1, -1)]       # (gap, first cone's side)
-STRIP_INSETS = [0.15, 0.25, 0.3]
-STRIP_PLACES = [0.5, 9.9, 13.8, 18.4]     # where the raceline runs closest to a wall
+STRIP_INSETS = [0.15, 0.3, 0.4]        # the raceline runs >= 0.6 m from the walls
+STRIP_PLACES = [1.3, 4.4, 8.4, 10.4, 12.6]     # where the raceline runs closest to a wall
 
 
 def layout(kind, arg, path, track):
@@ -105,13 +114,16 @@ def run(job):
     _, ctl = sim2d.experiment_params()
     path, _ = sim2d.load_path('track', ctl)
     lap_len = len(path) * float(np.mean(np.hypot(*np.diff(path, axis=0).T)))
-    demo = 1 if kind in ('clean', 'strips') else 3 if kind == 'opponent' else 2
-    kw = dict(laps=laps, speed_scale=speed, avoid_on=demo != 3, overtake_on=demo == 3,
+    demo = 1 if kind in ('clean', 'strips') else 3 if kind.startswith('opponent') else 2
+    kw = dict(laps=laps, speed_scale=speed, avoid_on=demo != 1, overtake_on=demo == 3,
               adaptive_speed=True, solid=solid, params=dict(params), **dict(car))
     if kind == 'clean':
         kw['seed'] = arg
     elif kind == 'opponent':
         kw['opponent'] = OPPONENTS[arg]
+    elif kind == 'opponent_cone':
+        kw['opponent'] = OPPONENTS[0]
+        kw['cones'] = [sim2d.offset_point(path, *OPPONENT_CONES[arg]) + (0.14,)]
     else:
         kw['cones'], kw['boxes'] = layout(kind, arg, path, track)
     # time limit: twice the clean-lap time, so a stall shows up as missing laps
@@ -128,6 +140,7 @@ def run(job):
         'demo': demo,
         'kind': kind,
         'case': (OPPONENT_NAMES[arg] if kind == 'opponent' else '%s %d' % (kind, arg)),
+        'avoid_episodes': int(len(starts)),
         'laps': int(log['laps']),
         'time': round(float(log['t'][-1]), 1),
         'contacts': [(round(float(s[i]), 1), int(m[i])) for i in episodes(log['contact'])],
@@ -143,11 +156,10 @@ def run(job):
         out['cones_s'] = sorted(
             round(float(np.argmin(np.hypot(*(path - np.asarray(c[:2])).T))) * lap_len / len(path),
                   1) for c in kw['cones'])
-    if kind == 'opponent':
+    if kind.startswith('opponent'):
         lead = log['progress'] - log['opp_progress']
         out['overtakes'] = int(lead[-1] // lap_len) + 1 if lead[-1] > 0 else 0
         out['pass_tries'] = int(log.get('passes', 0))
-        out['min_gap'] = round(float(np.min(np.abs(lead))), 2)
     out['clean'] = out['laps'] == laps and not out['contacts'] and not out['stalls']
     return out
 
@@ -157,7 +169,8 @@ OPPONENT_NAMES = ['%.1f m/s%s%s' % (o['speed'],
                                     ', line %+.1f m' % o['offset'] if 'offset' in o else '')
                   for o in OPPONENTS]
 KINDS = {'clean': 3, 'strips': len(STRIP_INSETS), 'straights': len(STRAIGHTS),
-         'chicane': len(CHICANES), 'random': None, 'opponent': len(OPPONENTS)}
+         'chicane': len(CHICANES), 'random': None, 'opponent': len(OPPONENTS),
+         'opponent_cone': len(OPPONENT_CONES)}
 
 
 def main():
@@ -202,7 +215,8 @@ def main():
             if 'cones_s' in r:
                 extra = ' cones at %s' % r['cones_s']
             if 'overtakes' in r:
-                extra = ' overtakes %d (tries %d)' % (r['overtakes'], r['pass_tries'])
+                extra = ' overtakes %d (tries %d), AVOID episodes %d' % (
+                    r['overtakes'], r['pass_tries'], r['avoid_episodes'])
             print('  %-20s %s laps %2d  t %6.1f  contacts %-22s stalls %-12s recov %d  '
                   'switches %3d  avoid %5.1f s (longest %4.1f)  back %.2f  vmax %.2f%s'
                   % (r['case'], 'OK ' if r['clean'] else 'BAD', r['laps'], r['time'],

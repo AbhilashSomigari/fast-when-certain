@@ -149,7 +149,7 @@ Demo 1 2/2 clean. Demo 2 2/12 clean (9 of 10 failures stuck for good in front of
 
 | Demo | Result | Evidence |
 |---|---|---|
-| 1 (pure pursuit only) | 10 laps, no contact | [video](https://github.com/user-attachments/assets/5e9838ff-acc4-41a8-bf1b-f9fd98f02248); no bag recorded |
+| 1 (pure pursuit only) | 10 laps, no contact | [video](https://github.com/user-attachments/assets/9f185af0-9b5b-4c8a-9ea2-07490f884022); no bag recorded |
 | 2 (pure pursuit + gap follow) | 10 laps, no contact; switched to gap follow at every cone and back to the raceline | [video](https://github.com/user-attachments/assets/a4e72512-fc64-458d-a333-8ee11181b838); no bag recorded |
 | 3 | not run on the car; see the simulation table above | — |
 

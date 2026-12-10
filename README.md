@@ -13,7 +13,7 @@
 
 <table>
 <tr>
-<td align="center"><a href="https://github.com/user-attachments/assets/5e9838ff-acc4-41a8-bf1b-f9fd98f02248"><img width="240" height="426" alt="Demo 1: path tracking" src="https://github.com/user-attachments/assets/55bafe36-08c3-432c-a3d9-e2328e5b6bee"></a><br><b>Demo 1 · Path tracking</b><br><sub>pure pursuit only</sub></td>
+<td align="center"><a href="https://github.com/user-attachments/assets/9f185af0-9b5b-4c8a-9ea2-07490f884022"><img width="240" height="426" alt="Demo 1: path tracking" src="https://github.com/user-attachments/assets/c8e3d4fe-f7c8-460e-9a9b-123b8dd1baef"></a><br><b>Demo 1 · Path tracking</b><br><sub>pure pursuit only</sub></td>
 <td align="center"><a href="https://github.com/user-attachments/assets/a4e72512-fc64-458d-a333-8ee11181b838"><img width="240" height="426" alt="Demo 2: static obstacles" src="https://github.com/user-attachments/assets/eea23682-d0ba-4613-b4e2-1b3758a83541"></a><br><b>Demo 2 · Static obstacles</b><br><sub>pure pursuit + follow-the-gap</sub></td>
 </tr>
 </table>

@@ -3,8 +3,9 @@
 Built from the git history. `avoid` was merged into `main` on 2026-11-30.
 
 ## [Unreleased]
-### Added (2026-12-10, report)
-- `report/`: the project report in IEEE conference format (`main.tex`, `refs.bib`). `make_figures.py` makes the figures from the sim and the bags; `bagread.py` reads the car's bags without ROS.
+### Added (2026-12-10, wrap-up)
+- Final car session on the re-mapped track at `speed_scale` 0.85: demos 1 and 2 ran 10 laps each without contact (demo 2 switched to gap follow at every cone). Observed and filmed; no bags recorded. Demo 3 evaluated in simulation only.
+- Speed-scale sweep in simulation (0.6 / 0.85 / 1.0 / 1.25) on the re-mapped track, in `docs/DEMOS.md`.
 ### Changed (2026-12-09, re-mapped track and the demo stacks)
 - The class track was changed and mapped again: `fwc_pf/maps/track.*`, `waypoints/track.csv` and the gym copy `sim/maps/track.*` now hold the new map and raceline (start (−4.92, −2.21), lap 19.5 m); test placements moved to match (D-022).
 - `demo:=1` is now pure pursuit only (avoid off), `demo:=2` pure pursuit + gap follow, `demo:=3` pure pursuit + gap follow + overtaking (both on) (D-023).

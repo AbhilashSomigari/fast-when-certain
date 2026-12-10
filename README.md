@@ -1,6 +1,6 @@
 # Fast When Certain
 
-Uncertainty-aware speed control for an F1TENTH car. The particle filter reports how sure it is of the car's pose, and the car slows down only when it isn't sure. Course project, Fall 2026. Work in progress.
+Uncertainty-aware speed control for an F1TENTH car. The particle filter reports how sure it is of the car's pose, and the car slows down only when it isn't sure. Course project, Fall 2026. **Complete:** demos 1 and 2 ran 10 clean laps on the car at `speed_scale` 0.85; demo 3 was evaluated in simulation.
 
 The car also gets around obstacles that aren't in the map. Course demos (10 laps each, top speed ≥ 2 m/s), each one adding a layer (`demo:=1|2|3`):
 
@@ -9,6 +9,16 @@ The car also gets around obstacles that aren't in the map. Course demos (10 laps
 3. overtaking a slower car: pure pursuit + follow-the-gap + passing lanes for the other car.
 
 More: [demos](docs/DEMOS.md) · [architecture](docs/ARCHITECTURE.md) · [decisions](docs/DECISIONS.md) · [roadmap](docs/ROADMAP.md) · [changelog](docs/CHANGELOG.md) · [tech stack](docs/TECH_STACK.md) · [run log](docs/run_log.md)
+
+## Demo videos (real car, re-mapped track, `speed_scale` 0.85)
+
+**Demo 1: path tracking** (pure pursuit only)
+
+https://github.com/user-attachments/assets/5e9838ff-acc4-41a8-bf1b-f9fd98f02248
+
+**Demo 2: static obstacles** (pure pursuit + follow-the-gap around the obstacles, then back to the raceline)
+
+https://github.com/user-attachments/assets/a4e72512-fc64-458d-a333-8ee11181b838
 
 ## Repository layout
 

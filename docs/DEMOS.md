@@ -28,6 +28,17 @@ Recording names, the failure rule and the run table are in [run_log.md](run_log.
 | 3 | 2.0 m/s car | 2 contacts, **both the sim car running into our back** | it is a lap ahead and 0.6 m behind us in the loop (it drives 2.0 m/s through the bend and never brakes); a real driver would brake |
 | 3 + cone (information only) | 1.0 m/s car and a cone 0.45 m beside the line | 0/2 | the passing lane runs through the cone (no cone check during a pass, D-023); demo 3 has no cones |
 
+**Speed-scale sweep on the re-mapped track (2026-12-10):** same car-like sim, 5 laps per run (0.85 = the 10-lap table above). Reproduce: `~/fwc-venv/bin/python tests/demo_sim.py --speed S --laps 5 --layouts 6 --kinds clean,straights,random,opponent`.
+
+| `speed_scale` | top speed | lap | demo 1 clean | demo 2 straights | demo 2 random | demo 3, 1.0 m/s car: clean / passes | 1.5 and 2.0 m/s cars |
+|---|---|---|---|---|---|---|---|
+| 0.6 | 1.44 m/s | 16.0 s | 3/3 | 4/4 | 5/6 (cone at s 8.8) | 8/8 / 0 (we aren't faster through the bends) | contacts (they're faster than us and never brake) |
+| 0.85 | 2.04 m/s | 11.4 s | 3/3 | 4/4 | 9/12 | 8/8 / 2–4 | 1.5: no contact, no pass; 2.0: runs into us |
+| 1.0 | 2.40 m/s | 9.9 s | 3/3 | 4/4 | 4/6 (cones at s 8.8 / 18.2) | 8/8 / 2–3 | both followed, no contact, no pass |
+| 1.25 | 3.00 m/s | 8.3 s | 3/3 | 4/4 | 3/6 (contacts at s 8.1 / 18.0 / 9.2) | 6/8 / 2–3 (contacts at s 8.0 / 17.8, in PASS) | contacts at s ~8 / ~17.7 |
+
+All failures are at the two loop exits (s ~8–9.2 and ~17.6–18.5). 0.85 is the setting with the best mix: passes the 1.0 m/s car and keeps the most cone layouts clean.
+
 Top speed 2.04 m/s in every demo. Demo 2 runs: 18 of 24 clean; random layouts 75 % (old track at 0.85, 3 laps: 4/6).
 
 ### Simulation, old track, Dec 8 and before
@@ -133,6 +144,16 @@ Demo 1 2/2 clean. Demo 2 2/12 clean (9 of 10 failures stuck for good in front of
 </details>
 
 ### Car
+
+**Final session (re-mapped track), `speed_scale` 0.85, `config:=both`, car thresholds 0.35 / 0.55:**
+
+| Demo | Result | Evidence |
+|---|---|---|
+| 1 (pure pursuit only) | 10 laps, no contact | [video](https://github.com/user-attachments/assets/5e9838ff-acc4-41a8-bf1b-f9fd98f02248); no bag recorded |
+| 2 (pure pursuit + gap follow) | 10 laps, no contact; switched to gap follow at every cone and back to the raceline | [video](https://github.com/user-attachments/assets/a4e72512-fc64-458d-a333-8ee11181b838); no bag recorded |
+| 3 | not run on the car; see the simulation table above | — |
+
+No bags from this session, so lap times, offsets, the real top speed and the car's confidence on the new map are not measured.
 
 **Session 2 (Dec 2), `speed_scale` 0.3, Nov profile, `config:=both`** (bags reviewed Dec 3; wall touches are not in the bags):
 

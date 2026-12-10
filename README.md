@@ -1,75 +1,126 @@
+<div align="center">
+
 # Fast When Certain
 
-Uncertainty-aware speed control for an F1TENTH car. The particle filter reports how sure it is of the car's pose, and the car slows down only when it isn't sure. Course project, Fall 2026. **Complete:** demos 1 and 2 ran 10 clean laps on the car at `speed_scale` 0.85; demo 3 was evaluated in simulation.
+**Uncertainty-aware speed control for an F1TENTH race car**
 
-The car also gets around obstacles that aren't in the map. Course demos (10 laps each, top speed ≥ 2 m/s), each one adding a layer (`demo:=1|2|3`):
+*The particle filter reports how sure it is of the car's pose, and the car slows down only when it isn't sure.*
 
-1. path tracking: pure pursuit only;
-2. 3–4 cones on the track: pure pursuit + follow-the-gap around the cones, then back to the line;
-3. overtaking a slower car: pure pursuit + follow-the-gap + passing lanes for the other car.
-
-More: [demos](docs/DEMOS.md) · [architecture](docs/ARCHITECTURE.md) · [decisions](docs/DECISIONS.md) · [roadmap](docs/ROADMAP.md) · [changelog](docs/CHANGELOG.md) · [tech stack](docs/TECH_STACK.md) · [run log](docs/run_log.md)
-
-## Demo videos (real car, re-mapped track, `speed_scale` 0.85)
+![ROS 2 Foxy](https://img.shields.io/badge/ROS_2-Foxy-22314E?logo=ros&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-88_pytest,_no_ROS-2ea44f)
+![F1TENTH](https://img.shields.io/badge/F1TENTH-1%2F10_scale-orange)
 
 <table>
 <tr>
-<td align="center"><a href="https://github.com/user-attachments/assets/5e9838ff-acc4-41a8-bf1b-f9fd98f02248"><img width="240" height="426" alt="Demo 1: path tracking" src="https://github.com/user-attachments/assets/55bafe36-08c3-432c-a3d9-e2328e5b6bee"></a><br><b>Demo 1: path tracking</b><br>pure pursuit only</td>
-<td align="center"><a href="https://github.com/user-attachments/assets/a4e72512-fc64-458d-a333-8ee11181b838"><img width="240" height="426" alt="Demo 2: static obstacles" src="https://github.com/user-attachments/assets/eea23682-d0ba-4613-b4e2-1b3758a83541"></a><br><b>Demo 2: static obstacles</b><br>pure pursuit + follow-the-gap</td>
+<td align="center"><a href="https://github.com/user-attachments/assets/5e9838ff-acc4-41a8-bf1b-f9fd98f02248"><img width="240" height="426" alt="Demo 1: path tracking" src="https://github.com/user-attachments/assets/55bafe36-08c3-432c-a3d9-e2328e5b6bee"></a><br><b>Demo 1 · Path tracking</b><br><sub>pure pursuit only</sub></td>
+<td align="center"><a href="https://github.com/user-attachments/assets/a4e72512-fc64-458d-a333-8ee11181b838"><img width="240" height="426" alt="Demo 2: static obstacles" src="https://github.com/user-attachments/assets/eea23682-d0ba-4613-b4e2-1b3758a83541"></a><br><b>Demo 2 · Static obstacles</b><br><sub>pure pursuit + follow-the-gap</sub></td>
 </tr>
 </table>
 
-The GIFs run at 1.5× speed; click one for the full-speed video.
+<sub>The real car on the class track at <code>speed_scale</code> 0.85. The GIFs run at 1.5× speed; click one for the full video.</sub>
 
-## Repository layout
+[How it works](#how-it-works) · [Results](#results) · [Quick start](#quick-start) · [On the car](#on-the-car) · [Docs](#documentation)
 
+</div>
+
+---
+
+## The idea
+
+A fast car needs a good pose estimate, and a particle filter's estimate is not equally good everywhere on the track. Fast When Certain turns how well the lidar scan fits the map into a **confidence value from 0 to 1**. The controller drives the full racing line when confidence is high and backs off toward a safe speed when it drops.
+
+Around that core sit three course demos, each run for 10 laps at a top speed of at least 2 m/s. Each demo adds one layer to the controller:
+
+| | Demo | Stack | Real car | Simulation (10 laps) |
+|:-:|---|---|---|---|
+| 1 | **Path tracking** | pure pursuit | ✅ 10 laps, no contact | 3/3 clean, top 2.04 m/s |
+| 2 | **Static obstacles** | + follow-the-gap | ✅ 10 laps, no contact | 9/12 random cone layouts clean |
+| 3 | **Overtaking** a slower car | + passing lanes | not run on the car | 8/8 runs, 0 contacts, 2–4 passes |
+
+## How it works
+
+```mermaid
+flowchart LR
+    L([Lidar scan]) --> PF
+    O([Wheel odometry]) --> PF
+    PF["<b>Particle filter</b><br/>2000 particles · CDDT ray casting"] -->|pose| C
+    PF -->|confidence 0–1| C
+    subgraph C [Controller]
+        direction TB
+        PP["<b>Pure pursuit</b><br/>speed profile × confidence"]
+        GF["<b>Follow-the-gap</b><br/>static obstacles"]
+        OT["<b>Overtaker</b><br/>passing lanes"]
+    end
+    C -->|/drive| V([VESC])
 ```
-fwc_pf/          particle filter (ROS 2 package): the f1tenth/particle_filter math in a
-                 ROS-free core (mcl.py) with a thin node, plus /pf/stats, /pf/confidence
-                 and speed-scaled motion noise
-  maps/          track map goes here (track.pgm + track.yaml); levine is the sim map
-fwc_controller/  pure pursuit with confidence-aware speed (from my Lab 4 node),
-                 obstacle avoidance (avoid.py: TRACK / AVOID; gap_follow.py: the
-                 gap-follow lab, guided towards the raceline), overtaking on passing
-                 lanes (overtake.py: TRACK / FOLLOW / PASS), demo 3's stack of both
-                 (layered.py) and the experiment launch file
-  config/        experiment.yaml: all tuned values
-  waypoints/     raceline: track.csv (car), levine.csv (sim)
-scripts/         car_setup.sh (install + build), record.sh (record a run), monitor.py
-                 (filter health once a second), bag_to_csv.py (bag -> CSV files),
-                 replay.sh (rerun the filter on a bag), waypoint_logger.py (record a
-                 one-lap raceline straight to x,y CSV)
-sim/             gym assets: levine_obs map (obstacles drawn in), see sim/README.md
-analysis/        plot_run.py (one run on the map), summarize.py (laps, failures, results)
-docs/            DEMOS (course demos: code, commands, evidence), ARCHITECTURE, DECISIONS,
-                 ROADMAP, CHANGELOG, TECH_STACK, run_log
-tests/           pytest on a laptop, no ROS: a 2D simulator (sim2d.py) drives the real
-                 filter and controller code in closed loop; fake_ros.py runs the two
-                 nodes and the launch file's parameter setup against it
-```
 
-## Tests (no ROS needed)
+**Confidence.** The filter casts rays from its pose estimate and counts the share of lidar beams that land within 0.2 m of where the map says they should (the *inlier ratio*). Short beams that hit cones or people are left out. The ratio is mapped linearly between `conf_low` and `conf_high`, then smoothed. It reads only the pose, never the width of the particle cloud, so widening the cloud on purpose doesn't make the car slow down.
+
+**Speed.** The raceline carries a speed profile limited by lateral acceleration and braking. Confidence $c$ scales it toward a floor:
+
+$$v = v_{\min} + c\,(v_{\text{profile}} - v_{\min}), \qquad v_{\min} = 0.8\ \text{m/s}$$
+
+Confidence may rise only 0.5 per second, and the lookahead grows by up to 0.3 m when confidence is low.
+
+**Static obstacles.** Scan points that aren't on a map wall and fall inside a corridor along the raceline ahead switch the car to AVOID. A guided follow-the-gap then picks, from 31 short drivable arcs, the clear one closest to where pure pursuit wants to go. The car returns to the line once the corridor is clear, and backs up by itself if it gets stuck.
+
+**Overtaking.** The other car is tracked by its distance along the raceline. The car waits in FOLLOW on a passing lane and starts a PASS only when a 4-second forward simulation of both cars says the pass and the merge after it are safe. Then pure pursuit follows the lane back to the raceline.
+
+## Results
+
+**Real car, final session** (re-mapped track, `speed_scale` 0.85): demos 1 and 2 each ran **10 laps without contact**. In demo 2 the car switched to gap follow at every cone and came back to the raceline. Both runs were observed and filmed.
+
+**Simulation** (car-like 2D sim: 0.1 s latency, limited steering rate and grip, solid walls and cones):
+
+| `speed_scale` | Top speed | Lap time | Demo 1 | Demo 2, random cones | Demo 3 vs a 1.0 m/s car |
+|:-:|:-:|:-:|:-:|:-:|:-:|
+| 0.6 | 1.44 m/s | 16.0 s | 3/3 | 5/6 | 8/8 clean, no passes |
+| **0.85** | **2.04 m/s** | **11.4 s** | **3/3** | **9/12** | **8/8 clean, 2–4 passes** |
+| 1.0 | 2.40 m/s | 9.9 s | 3/3 | 4/6 | 8/8 clean, 2–3 passes |
+| 1.25 | 3.00 m/s | 8.3 s | 3/3 | 3/6 | 6/8 clean |
+
+0.85 gives the best mix of speed, clean cone runs and passes. Full tables, the car session details and known limits are in [docs/DEMOS.md](docs/DEMOS.md).
+
+> [!NOTE]
+> **Known limits:** a cone sitting on the line right after one of the two tight loops can stop the car (the turn it needs is tighter than the car can make). A pass doesn't check its lane for cones. A car as fast as ours (≥ 1.5 m/s) is followed safely but not passed.
+
+## Quick start
+
+Everything except the ROS nodes runs on a laptop. `tests/sim2d.py` drives the real filter and controller code around the track in closed loop, and `tests/fake_ros.py` runs both nodes and the launch file against it.
 
 ```bash
 python3 -m venv ~/fwc-venv && ~/fwc-venv/bin/pip install numpy scipy matplotlib pyyaml pytest
-~/fwc-venv/bin/python -m pytest tests          # ~15 minutes; -s prints a line per run
-~/fwc-venv/bin/python tests/demo_sim.py --speed 0.85 --laps 10    # the 3 demos, 10 laps each
+~/fwc-venv/bin/python -m pytest tests                              # 88 tests, ~15 min
+~/fwc-venv/bin/python tests/demo_sim.py --speed 0.85 --laps 10     # the three demos
 ```
 
-## Setup on the car (ROS 2 Foxy)
+## On the car
 
-**1. Install and build** (one command; rerun it any time to update to the latest version)
+ROS 2 Foxy on the F1TENTH stack. One script installs the dependencies (including a CPU build of range_libc) and builds both packages.
 
 ```bash
 git clone https://github.com/AbhilashSomigari/fast-when-certain.git ~/f1tenth_ws/src/fast-when-certain
-bash ~/f1tenth_ws/src/fast-when-certain/scripts/car_setup.sh      # in the VM: ... car_setup.sh ~/sim_ws
+bash ~/f1tenth_ws/src/fast-when-certain/scripts/car_setup.sh
 source ~/f1tenth_ws/install/setup.bash
+
+ros2 launch f1tenth_stack bringup_launch.py
+ros2 launch fwc_controller experiment_launch.py config:=both speed_scale:=0.85 demo:=1   # or demo:=2 / demo:=3
 ```
 
-It installs the Python/ROS dependencies and range_libc (CPU build; the filter uses `cddt` ray
-casting with 2000 particles, so no CUDA is needed), then builds `fwc_pf` and `fwc_controller`.
+Set the pose with **2D Pose Estimate** in RViz, then hold **RB** on the joystick to let the code drive.
 
-**2. Map the track**
+| Launch argument | Values |
+|---|---|
+| `demo` | `1` pure pursuit · `2` + follow-the-gap · `3` + follow-the-gap + overtaking |
+| `config` | `baseline` · `noise` (speed-scaled motion noise) · `speed` (confidence-aware speed) · `both` |
+| `speed_scale` | multiplies the speed profile (0.85 ≈ 2.0 m/s on the straights) |
+| `sim` | `true` for the F1TENTH gym |
+
+The current mode is published on `/controller/mode` (0 TRACK · 1 AVOID · 2 FOLLOW · 3 PASS) and logged with the reason for each switch.
+
+<details>
+<summary><b>Map the track and record a raceline</b></summary>
 
 ```bash
 ros2 launch f1tenth_stack bringup_launch.py
@@ -79,80 +130,59 @@ ros2 launch slam_toolbox online_async_launch.py \
 ros2 run nav2_map_server map_saver_cli -f ~/f1tenth_ws/src/fast-when-certain/fwc_pf/maps/track
 ```
 
-Stop SLAM, rebuild `fwc_pf` so the map gets installed, then commit and push `fwc_pf/maps/track.*`.
-Then drive 2 slow, smooth laps from the start mark while recording (step 4), and copy that
-bag's `pose.csv` to `fwc_controller/waypoints/track.csv`. The controller cuts it to one lap
-and smooths it. Without a bag: `python3 scripts/waypoint_logger.py ~/track.csv` while you drive one
-lap (filter running, pose set), then copy that file instead.
+Rebuild `fwc_pf` so the map is installed. For the raceline, start the filter (`ros2 launch fwc_pf localize_launch.py`), set the pose, and drive one smooth lap with `python3 scripts/waypoint_logger.py ~/track.csv`. Copy the file to `fwc_controller/waypoints/track.csv` and rebuild `fwc_controller`; the controller cuts it to one lap and smooths it.
 
-**3. Localize**
+</details>
 
-```bash
-ros2 launch f1tenth_stack bringup_launch.py
-ros2 launch fwc_pf localize_launch.py
-rviz2 -d ~/f1tenth_ws/src/fast-when-certain/fwc_pf/rviz/pf.rviz
-```
-
-Start a recording first (step 4) if you want to replay it later, then click **2D Pose Estimate**
-on the car's real spot, and drive slowly. Checks:
-
-- `ros2 topic hz /pf/pose/odom`: about 30 Hz or more
-- `python3 scripts/monitor.py`: inlier ratio steady and high, confidence near 1 when localized
-
-The filter publishes TF `map → pf_laser` (its own frame, so the car's TF tree is untouched) and the scan in that frame on `/pf/viz/scan`: in RViz the scan should sit on the map's walls.
-
-**4. Record, convert, plot**
+<details>
+<summary><b>Record and analyse runs</b></summary>
 
 ```bash
-./scripts/record.sh slow_test                      # Ctrl+C to stop; bag lands in ~/bags/
-python3 scripts/bag_to_csv.py ~/bags/<bag name>    # writes ~/bags/<bag name>_csv/
-python3 analysis/plot_run.py ~/bags/<bag name>_csv fwc_pf/maps/track.yaml
+./scripts/record.sh demo1_track_both_s0.85          # Ctrl+C to stop; the bag goes to ~/bags/
+python3 scripts/bag_to_csv.py ~/bags/<bag>           # writes ~/bags/<bag>_csv/
+python3 analysis/plot_run.py ~/bags/<bag>_csv fwc_pf/maps/track.yaml
+python3 analysis/summarize.py fwc_controller/waypoints/track.csv ~/bags/*_csv
 ```
 
-**5. Run an experiment**
+`summarize.py` reports laps, lap times, failures, the measured top speed and the confidence. With `--signals` it suggests `conf_low` and `conf_high` from clean laps. `python3 scripts/monitor.py` prints the filter's health once a second while driving.
 
-```bash
-ros2 launch f1tenth_stack bringup_launch.py
-ros2 launch fwc_controller experiment_launch.py config:=baseline speed_scale:=0.4
+</details>
+
+<details>
+<summary><b>What the filter publishes</b></summary>
+
+| Topic | Content |
+|---|---|
+| `/pf/pose/odom` | the pose estimate (laser frame) |
+| `/pf/confidence` | confidence, 0–1 |
+| `/pf/stats` | `[inlier ratio, spread (m), effective sample size ÷ N]` |
+| `/pf/viz/scan` | the scan in the filter's own `pf_laser` frame, to check the fit in RViz |
+
+</details>
+
+## Repository layout
+
+```
+fwc_pf/            particle filter: ROS-free MCL core (mcl.py) + a thin ROS 2 node
+fwc_controller/    pure pursuit, follow-the-gap (avoid.py, gap_follow.py), overtaking
+                   (overtake.py), demo 3's stack (layered.py), launch file, tuned yaml
+scripts/           car setup, recording, health monitor, bag → CSV, replay
+analysis/          lap and failure summaries, run plots
+tests/             2D simulator, fake ROS, 88 pytest tests, demo harness
+sim/               maps for the F1TENTH gym
+docs/              demos, architecture, decisions, roadmap, changelog
 ```
 
-`config` is `baseline`, `noise` (speed-scaled motion noise in the filter), `speed`
-(confidence-aware speed and lookahead) or `both`. Set the pose in RViz, then hold RB.
-For the course demos add `demo:=1` (pure pursuit only), `demo:=2` (+ gap follow around cones)
-or `demo:=3` (+ gap follow + overtaking); `demo` wins over `avoid:=`. Without `demo`,
-obstacle avoidance is on (`experiment.yaml`); turn it off with `avoid:=false`.
-The current mode is on `/controller/mode` (0 TRACK, 1 AVOID, 2 FOLLOW, 3 PASS) and in the launch log.
-In the sim, add `sim:=true` (levine map and raceline, `/ego_racecar/odom`).
-`particles:=1000` overrides the particle count for every config.
+## Documentation
 
-Name each recording after its config and speed, e.g. `./scripts/record.sh baseline_s0.4`, then:
+| | |
+|---|---|
+| [DEMOS](docs/DEMOS.md) | every demo: how the code meets it, commands, evidence, known limits |
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | nodes, topics, the controller's modes |
+| [DECISIONS](docs/DECISIONS.md) | why things are the way they are (D-001 … D-025) |
+| [ROADMAP](docs/ROADMAP.md) · [CHANGELOG](docs/CHANGELOG.md) | status and history |
+| [TECH_STACK](docs/TECH_STACK.md) · [run log](docs/run_log.md) | tools, versions, the run log |
 
-```bash
-python3 analysis/summarize.py fwc_controller/waypoints/track.csv ~/bags/*_csv            # results
-python3 analysis/summarize.py --signals fwc_controller/waypoints/track.csv ~/bags/*_csv  # conf_low/high
-```
+## Acknowledgments
 
-**6. Tune the noise gain by replay** (VM, no car): run a recorded bag through the filter again with
-a different `noise_speed_gain` k. The bag must contain the `/initialpose` (start recording before the
-2D Pose Estimate).
-
-```bash
-for k in 0 0.25 0.5 1.0; do ./scripts/replay.sh ~/bags/<bag name> $k; done
-python3 analysis/summarize.py fwc_controller/waypoints/track.csv ~/bags/*_replay_k*_csv   # grouped by k
-```
-
-Fewer pose jumps (and, on a tie, lower mean spread) is better.
-
-## Confidence (`/pf/stats`, `/pf/confidence`)
-
-| Index | Name | Meaning |
-| --- | --- | --- |
-| 0 | inlier | Fraction of lidar beams within `inlier_threshold` (0.2 m) of the range ray cast from the map at the filter's pose. Low when the scan doesn't fit the map there. |
-| 1 | spread | Weighted std of particle positions (m). |
-| 2 | ess | Effective sample size ÷ number of particles (0–1). |
-
-`/pf/confidence` (0–1) is the inlier ratio mapped linearly between `conf_low` and `conf_high`
-in `fwc_controller/config/experiment.yaml`, then smoothed. It uses the inlier ratio because
-it looks only at the pose, not at the particle cloud: the adaptive motion noise widens the
-cloud (and the spread) by itself, which would make a spread-based confidence slow the car
-down for no reason. Spread and ESS are recorded for comparison.
+The particle filter builds on [f1tenth/particle_filter](https://github.com/f1tenth/particle_filter) (MIT) and its range_libc ray caster. Pure pursuit and follow-the-gap started from my F1TENTH course labs.

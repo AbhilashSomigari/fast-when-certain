@@ -12,13 +12,14 @@ More: [demos](docs/DEMOS.md) · [architecture](docs/ARCHITECTURE.md) · [decisio
 
 ## Demo videos (real car, re-mapped track, `speed_scale` 0.85)
 
-**Demo 1: path tracking** (pure pursuit only)
+<table>
+<tr>
+<td align="center"><a href="https://github.com/user-attachments/assets/5e9838ff-acc4-41a8-bf1b-f9fd98f02248"><img width="240" height="426" alt="Demo 1: path tracking" src="https://github.com/user-attachments/assets/55bafe36-08c3-432c-a3d9-e2328e5b6bee"></a><br><b>Demo 1: path tracking</b><br>pure pursuit only</td>
+<td align="center"><a href="https://github.com/user-attachments/assets/a4e72512-fc64-458d-a333-8ee11181b838"><img width="240" height="426" alt="Demo 2: static obstacles" src="https://github.com/user-attachments/assets/eea23682-d0ba-4613-b4e2-1b3758a83541"></a><br><b>Demo 2: static obstacles</b><br>pure pursuit + follow-the-gap</td>
+</tr>
+</table>
 
-https://github.com/user-attachments/assets/5e9838ff-acc4-41a8-bf1b-f9fd98f02248
-
-**Demo 2: static obstacles** (pure pursuit + follow-the-gap around the obstacles, then back to the raceline)
-
-https://github.com/user-attachments/assets/a4e72512-fc64-458d-a333-8ee11181b838
+The GIFs run at 1.5× speed; click one for the full-speed video.
 
 ## Repository layout
 
